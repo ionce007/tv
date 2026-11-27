@@ -9,6 +9,7 @@ from src.analysis.indicators import calc_all_indicators, add_anchored_vwap
 BASIC_INFO_FILE = DATA_ROOT / "basic_info.parquet"
 CAPITAL_CHANGES_FILE = DATA_ROOT / "capital_changes.parquet"
 CVD_DIR = DATA_ROOT / "daily_cvd"
+TICKS_ROOT = DATA_ROOT / "ticks"
 
 def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anchor_date: str | None = None):
     """
@@ -87,10 +88,18 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anch
     # 4. 合并日线 CVD
     cvd_file = CVD_DIR / f"symbol={symbol}" / "data.parquet"
     if cvd_file.exists():
-        cvd_df = pl.read_parquet(cvd_file).select(["trade_date", "cvd"])
+        # cvd_df = pl.read_parquet(cvd_file).select(["trade_date", "cvd"])
+        cvd_df = pl.read_parquet(cvd_file).select(["trade_date", "cvd", "delta", "daily_cvd"])
+        
         df = df.join(cvd_df, on="trade_date", how="left")
+        
         # 对于没有逐笔数据的日子，填充为 0 (或者前向填充，根据你的业务口径)
-        df = df.with_columns(pl.col("cvd").fill_null(0.0))
+        # df = df.with_columns(pl.col("cvd").fill_null(0.0))
+        df = df.with_columns([
+            pl.col("cvd").fill_null(0.0),
+            pl.col("delta").fill_null(0.0),
+            pl.col("daily_cvd").fill_null(0.0)
+        ])
     else:
         df = df.with_columns(pl.lit(0.0).alias("cvd"))
 
@@ -108,7 +117,79 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anch
     # 6. 数据清洗
     float_cols = [c for c, t in zip(df_result.columns, df_result.dtypes) if t == pl.Float64]
     df_result = df_result.with_columns([
-        pl.col(c).fill_nan(None).fill_null(0.0) for c in float_cols
+        # pl.col(c).fill_nan(None).fill_null(0.0) for c in float_cols
+        pl.col(c).fill_nan(None) for c in float_cols
     ])
     
     return df_result.to_dicts()
+
+def get_vpvr_data(symbol: str, start_date: str, end_date: str, bins: int = 100):
+    """
+    获取指定日期区间的 VPVR。
+    优先读取逐笔数据，如果没有，则降级使用日线估算。
+    """
+    # 1. 尝试读取本地逐笔数据
+    tick_pattern = str(TICKS_ROOT / "trade_date=*" / f"symbol={symbol}" / "*.parquet")
+    
+    try:
+        # 用 pl.scan_parquet 过滤出该日期区间的数据
+        lf = pl.scan_parquet(tick_pattern).filter(
+            (pl.col("trade_date") >= start_date) & (pl.col("trade_date") <= end_date)
+        )
+        
+        # 先算一下有没有数据
+        stats = lf.select([
+            pl.col("price").min().alias("min_p"),
+            pl.col("price").max().alias("max_p"),
+            pl.len().alias("count")
+        ]).collect()
+        
+        # 如果本地没有这期间的逐笔数据，进入降级方案
+        if stats.height == 0 or stats["count"][0] == 0:
+            return get_vpvr_fallback(symbol, start_date, end_date, bins)
+
+        min_price = stats["min_p"][0]
+        max_price = stats["max_p"][0]
+        
+        if max_price == min_price:
+            return {"min_price": min_price, "max_price": max_price, "profile": []}
+
+        bin_size = (max_price - min_price) / bins
+        
+        # 2. 核心聚合 (逐笔精准版)
+        result = (
+            lf.with_columns([
+                ((pl.col("price") - min_price) / bin_size).floor().cast(pl.Int32).alias("bin_idx")
+            ])
+            .group_by("bin_idx")
+            .agg([
+                pl.col("vol").sum().alias("vol"),
+                pl.when(pl.col("bs_flag") == 0).then(pl.col("vol")).otherwise(0).sum().alias("buy"),
+                pl.when(pl.col("bs_flag") == 1).then(pl.col("vol")).otherwise(0).sum().alias("sell"),
+            ])
+            .with_columns([
+                (min_price + (pl.col("bin_idx") + 0.5) * bin_size).alias("price")
+            ])
+            .sort("bin_idx")
+            .collect()
+        )
+        
+        # 找出 POC
+        poc_row = result.sort("vol", descending=True).head(1)
+        poc_price = poc_row["price"][0] if poc_row.height > 0 else None
+        
+        return {
+            "min_price": min_price,
+            "max_price": max_price,
+            "poc": poc_price,
+            "profile": result.to_dicts()
+        }
+    except Exception as e:
+        print(f"VPVR计算失败: {e}")
+        return {"error": str(e), "profile": []}
+
+def get_vpvr_fallback(symbol, start_date, end_date, bins):
+    """降级方案：用日线估算（你原本前端的算法搬到后端）"""
+    # 这里可以复用 load_qfq 的数据，用日线的 high low 均摊成交量。
+    # 为了简洁，这里暂略，直接返回空表示失败。
+    return {"error": "no tick data available", "profile": []}

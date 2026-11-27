@@ -6,7 +6,6 @@ import {
   CandlestickSeries,
   HistogramSeries,
   LineSeries,
-  createTextWatermark,
 } from "lightweight-charts";
 import type {
   IChartApi,
@@ -16,6 +15,7 @@ import type {
 } from "lightweight-charts";
 import { themes } from "../themes";
 import type { ThemeType } from "../themes";
+import VolumeProfile from "./VolumeProfile";
 
 interface Props {
   symbol: string;
@@ -28,7 +28,7 @@ interface Props {
     boll: boolean;
     avwap: boolean;
   };
-  anchorDate?: string; // 新增
+  anchorDate?: string;
 }
 
 export default function KLineChart({
@@ -42,7 +42,7 @@ export default function KLineChart({
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
 
-  // Series 引用
+  // 主图 Series
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const sma20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const sma60SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -51,6 +51,7 @@ export default function KLineChart({
   const bollLowerRef = useRef<ISeriesApi<"Line"> | null>(null);
   const avwapSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
 
+  // 副图 Series
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const macdHistSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const macdDifSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -58,13 +59,13 @@ export default function KLineChart({
   const kdjKSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const kdjDSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const kdjJSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const cvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+
+  // 【CVD 改造】：分为柱状图(每天Delta) 和 折线图(累积CVD)
+  const cvdHistRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const cvdLineRef = useRef<ISeriesApi<"Line"> | null>(null);
+
   const squeezeMomentumRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const squeezeOnRef = useRef<ISeriesApi<"Line"> | null>(null);
-
-  // 水印引用
-  const mainLegendRef = useRef<any>(null);
-  const subLegendRef = useRef<any>(null);
 
   const [loading, setLoading] = useState(true);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -72,6 +73,7 @@ export default function KLineChart({
   const [hoverData, setHoverData] = useState<any>(null);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [chartWidth, setChartWidth] = useState(1000);
+  const [mainPaneHeight, setMainPaneHeight] = useState(400);
 
   const dataRef = useRef<any[]>([]);
   const hasMoreRef = useRef(true);
@@ -79,11 +81,11 @@ export default function KLineChart({
   const isFetchingRef = useRef(false);
   const loadDebounceRef = useRef<any>(null);
 
-  // 穿透闭包的状态
   const symbolRef = useRef(symbol);
   const themeRef = useRef(theme);
   const overlaysRef = useRef(overlays);
   const subIndicatorRef = useRef(subIndicator);
+  const anchorDateRef = useRef(anchorDate);
 
   useEffect(() => {
     symbolRef.current = symbol;
@@ -97,62 +99,11 @@ export default function KLineChart({
   useEffect(() => {
     subIndicatorRef.current = subIndicator;
   }, [subIndicator]);
+  useEffect(() => {
+    anchorDateRef.current = anchorDate;
+  }, [anchorDate]);
 
   const loadHistoryRef = useRef<() => void>(() => {});
-
-  // 核心：生成文字并写入到 Pane 左上角的水印
-  const updateLegends = (hoverItem: any) => {
-    if (!chartRef.current || !mainLegendRef.current || !subLegendRef.current)
-      return;
-
-    const lastData =
-      dataRef.current.length > 0
-        ? dataRef.current[dataRef.current.length - 1]
-        : null;
-    const d = hoverItem || lastData;
-    if (!d) return;
-
-    const colors = themes[themeRef.current];
-    const currentOverlays = overlaysRef.current;
-    const currentSub = subIndicatorRef.current;
-
-    // 主图文本
-    let mainText = "";
-    if (currentOverlays.sma20)
-      mainText += `SMA20: ${d.sma_20?.toFixed(2) || "-"}   `;
-    if (currentOverlays.sma60)
-      mainText += `SMA60: ${d.sma_60?.toFixed(2) || "-"}   `;
-    if (currentOverlays.kama10)
-      mainText += `KAMA10: ${d.kama_10?.toFixed(2) || "-"}   `;
-    if (currentOverlays.boll)
-      mainText += `BOLL: ${d.boll_upper?.toFixed(2) || "-"} / ${d.boll_lower?.toFixed(2) || "-"}   `;
-    if (currentOverlays.avwap)
-      mainText += `AVWAP: ${d.avwap?.toFixed(2) || "-"}   `;
-
-    mainLegendRef.current.applyOptions({
-      lines: [{ text: mainText.trim(), color: colors.textColor, fontSize: 12 }],
-    });
-
-    // 副图文本
-    let subText = "";
-    if (currentSub === "volume") {
-      subText = `VOL: ${d.vol ? (d.vol / 100).toFixed(0) + "手" : "-"}`;
-    } else if (currentSub === "macd") {
-      subText = `MACD: ${d.macd_hist?.toFixed(2) || "-"}   DIF: ${d.macd_dif?.toFixed(2) || "-"}   DEA: ${d.macd_dea?.toFixed(2) || "-"}`;
-    } else if (currentSub === "kdj") {
-      subText = `K: ${d.kdj_k?.toFixed(2) || "-"}   D: ${d.kdj_d?.toFixed(2) || "-"}   J: ${d.kdj_j?.toFixed(2) || "-"}`;
-    } else if (currentSub === "cvd") {
-      subText = `CVD: ${d.cvd?.toLocaleString() || "-"}`;
-    } else if (currentSub === "squeeze") {
-      const sqzVal = d.squeeze_momentum ?? d.squeeze ?? 0;
-      // 强制保留 4 位小数，防止被格式化成 0
-      subText = `SQZ: ${Number(sqzVal).toFixed(4)}   ${d.squeeze_on ? "【挤压中】" : ""}`;
-    }
-
-    subLegendRef.current.applyOptions({
-      lines: [{ text: subText.trim(), color: colors.textColor, fontSize: 12 }],
-    });
-  };
 
   // 1. 初始化图表
   useEffect(() => {
@@ -162,18 +113,25 @@ export default function KLineChart({
       crosshair: { mode: 0 },
       timeScale: { timeVisible: true, secondsVisible: false },
       layout: { fontSize: 12 },
+      // 为 VPVR 预留右侧空间
+      rightPriceScale: { minimumWidth: 200 },
     });
 
     const resizeObserver = new ResizeObserver((entries) => {
-      if (entries[0]) setChartWidth(entries[0].contentRect.width);
+      if (entries[0]) {
+        setChartWidth(entries[0].contentRect.width);
+        if (chart.panes().length > 0) {
+          setMainPaneHeight(chart.panes()[0].getHeight());
+        }
+      }
     });
     resizeObserver.observe(chartContainerRef.current);
 
+    // 主图
     candleSeriesRef.current = chart.addSeries(CandlestickSeries, {
       borderVisible: false,
       lastValueVisible: true,
     });
-
     sma20SeriesRef.current = chart.addSeries(LineSeries, {
       color: "orange",
       lineWidth: 1,
@@ -217,6 +175,7 @@ export default function KLineChart({
       priceLineVisible: false,
     });
 
+    // 副图 - 成交量
     volumeSeriesRef.current = chart.addSeries(
       HistogramSeries,
       {
@@ -231,6 +190,7 @@ export default function KLineChart({
       1,
     );
 
+    // 副图 - MACD
     macdHistSeriesRef.current = chart.addSeries(
       HistogramSeries,
       {
@@ -263,6 +223,7 @@ export default function KLineChart({
       1,
     );
 
+    // 副图 - KDJ
     kdjKSeriesRef.current = chart.addSeries(
       LineSeries,
       {
@@ -297,18 +258,29 @@ export default function KLineChart({
       1,
     );
 
-    cvdSeriesRef.current = chart.addSeries(
-      LineSeries,
+    // 副图 - CVD (改造为：柱状图展示 Delta + 折线图展示累积值)
+    cvdHistRef.current = chart.addSeries(
+      HistogramSeries,
       {
-        color: "#2962ff",
-        lineWidth: 2,
         priceScaleId: "cvd_scale",
         lastValueVisible: false,
         priceLineVisible: false,
       },
       1,
     );
+    cvdLineRef.current = chart.addSeries(
+      LineSeries,
+      {
+        color: "#2962ff",
+        lineWidth: 2,
+        priceScaleId: "cvd_scale",
+        lastValueVisible: true,
+        priceLineVisible: false,
+      },
+      1,
+    );
 
+    // 副图 - SQZ
     squeezeMomentumRef.current = chart.addSeries(
       HistogramSeries,
       {
@@ -335,23 +307,10 @@ export default function KLineChart({
     chart.panes()[1].setHeight(150);
     chartRef.current = chart;
 
-    // 初始化原生水印（绑定 Pane，永远贴合左上角）
-    mainLegendRef.current = createTextWatermark(chart.panes()[0], {
-      horzAlign: "left",
-      vertAlign: "top",
-      lines: [{ text: "", color: "#fff", fontSize: 12 }],
-    });
-    subLegendRef.current = createTextWatermark(chart.panes()[1], {
-      horzAlign: "left",
-      vertAlign: "top",
-      lines: [{ text: "", color: "#fff", fontSize: 12 }],
-    });
-
-    // 十字光标
+    // 十字光标事件
     chart.subscribeCrosshairMove((param: MouseEventParams) => {
       if (!param.point || !param.time) {
         setHoverData(null);
-        updateLegends(null);
         return;
       }
 
@@ -370,12 +329,10 @@ export default function KLineChart({
           prevClose,
           amplitude: ((d.high - d.low) / prevClose) * 100,
         });
-
-        updateLegends(d);
       }
     });
 
-    // 懒加载
+    // 懒加载监听
     chart
       .timeScale()
       .subscribeVisibleLogicalRangeChange((range: LogicalRange | null) => {
@@ -402,66 +359,24 @@ export default function KLineChart({
     };
   }, []);
 
-  // 在 KLineChart 组件内部的初始化 useEffect 之后，再增加一个 useEffect 处理键盘事件
-  // 图表内部的快捷键：左右平移，上下缩放
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement) return;
-      const chart = chartRef.current;
-      if (!chart) return;
-
-      const timeScale = chart.timeScale();
-      
-      // 1. 左右箭头平移
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        e.preventDefault();
-        const visibleRange = timeScale.getVisibleLogicalRange();
-        if (visibleRange) {
-          const shift = e.key === 'ArrowLeft' ? -2 : 2;
-          timeScale.setVisibleLogicalRange({
-            from: visibleRange.from + shift,
-            to: visibleRange.to + shift
-          });
-        }
-      }
-      
-      // 2. 上下箭头缩放
-      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-        e.preventDefault();
-        const currentBarSpacing = timeScale.options().barSpacing;
-        let newSpacing = currentBarSpacing;
-        if (e.key === 'ArrowUp') newSpacing = currentBarSpacing * 1.1; // 放大
-        if (e.key === 'ArrowDown') newSpacing = currentBarSpacing * 0.9; // 缩小
-        timeScale.applyOptions({ barSpacing: Math.max(1, newSpacing) });
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  // 2. 监听配置变化，刷新图例
-  useEffect(() => {
-    if (dataRef.current.length > 0) {
-      updateLegends(dataRef.current[dataRef.current.length - 1]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overlays, subIndicator]);
-
-  // 3. 副图切换逻辑
+  // 2. 副图切换
   useEffect(() => {
     if (!volumeSeriesRef.current) return;
 
-    volumeSeriesRef.current.applyOptions({ visible: false });
-    macdHistSeriesRef.current?.applyOptions({ visible: false });
-    macdDifSeriesRef.current?.applyOptions({ visible: false });
-    macdDeaSeriesRef.current?.applyOptions({ visible: false });
-    kdjKSeriesRef.current?.applyOptions({ visible: false });
-    kdjDSeriesRef.current?.applyOptions({ visible: false });
-    kdjJSeriesRef.current?.applyOptions({ visible: false });
-    cvdSeriesRef.current?.applyOptions({ visible: false });
-    squeezeMomentumRef.current?.applyOptions({ visible: false });
-    squeezeOnRef.current?.applyOptions({ visible: false });
+    const hideAll = () => {
+      volumeSeriesRef.current?.applyOptions({ visible: false });
+      macdHistSeriesRef.current?.applyOptions({ visible: false });
+      macdDifSeriesRef.current?.applyOptions({ visible: false });
+      macdDeaSeriesRef.current?.applyOptions({ visible: false });
+      kdjKSeriesRef.current?.applyOptions({ visible: false });
+      kdjDSeriesRef.current?.applyOptions({ visible: false });
+      kdjJSeriesRef.current?.applyOptions({ visible: false });
+      cvdHistRef.current?.applyOptions({ visible: false });
+      cvdLineRef.current?.applyOptions({ visible: false });
+      squeezeMomentumRef.current?.applyOptions({ visible: false });
+      squeezeOnRef.current?.applyOptions({ visible: false });
+    };
+    hideAll();
 
     if (subIndicator === "volume") {
       volumeSeriesRef.current.applyOptions({
@@ -486,11 +401,12 @@ export default function KLineChart({
       kdjJSeriesRef.current!.applyOptions({ visible: true });
       kdjKSeriesRef.current!.priceScale().applyOptions({ autoScale: true });
     } else if (subIndicator === "cvd") {
-      cvdSeriesRef.current!.applyOptions({
+      cvdHistRef.current!.applyOptions({ visible: true });
+      cvdLineRef.current!.applyOptions({
         visible: true,
         lastValueVisible: true,
       });
-      cvdSeriesRef.current!.priceScale().applyOptions({ autoScale: true });
+      cvdLineRef.current!.priceScale().applyOptions({ autoScale: true });
     } else if (subIndicator === "squeeze") {
       squeezeMomentumRef.current!.applyOptions({
         visible: true,
@@ -503,7 +419,7 @@ export default function KLineChart({
     }
   }, [subIndicator]);
 
-  // 4. 主图开关逻辑
+  // 3. 主图开关
   useEffect(() => {
     sma20SeriesRef.current?.applyOptions({ visible: overlays.sma20 });
     sma60SeriesRef.current?.applyOptions({ visible: overlays.sma60 });
@@ -513,55 +429,96 @@ export default function KLineChart({
     avwapSeriesRef.current?.applyOptions({ visible: overlays.avwap });
   }, [overlays]);
 
-  // 5. 渲染数据
+  // 4. 渲染数据
   const updateAllSeries = (data: any[]) => {
     if (!candleSeriesRef.current) return;
     const colors = themes[themeRef.current];
     const fd = (d: any) => String(d).substring(0, 10);
 
-    // 终极安全防线：不管是 null, undefined 还是 NaN，统统变成 0
-    const num = (v: any) => {
-      if (v === null || v === undefined || isNaN(v) || !Number.isFinite(v))
-        return 0;
-      return Number(v);
-    };
+    // 工具函数：安全提取数值
+    const safeNum = (v: any) =>
+      Number.isFinite(v) && v !== null ? Number(v) : null;
 
-    // 1. 渲染 K 线 (防弹处理)
+    // 过滤掉 null 的函数，用于画线
+    const cleanSeries = (arr: any[]) =>
+      arr.filter((item) => item.value !== null && item.value !== undefined);
+
+    // 1. K线
     candleSeriesRef.current.setData(
       data.map((i) => ({
         time: fd(i.trade_date),
-        open: num(i.open),
-        high: num(i.high),
-        low: num(i.low),
-        close: num(i.close),
+        open: safeNum(i.open) || 0,
+        high: safeNum(i.high) || 0,
+        low: safeNum(i.low) || 0,
+        close: safeNum(i.close) || 0,
       })),
     );
 
-    // 2. 渲染主图指标
-    sma20SeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.sma_20) })),
-    );
-    sma60SeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.sma_60) })),
-    );
-    kama10SeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.kama_10) })),
-    );
-    bollUpperRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.boll_upper) })),
-    );
-    bollLowerRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.boll_lower) })),
-    );
-    avwapSeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.avwap) })),
-    );
+    // 2. 主图指标 (过滤掉前期的 null)
+    if (sma20SeriesRef.current) {
+      sma20SeriesRef.current.setData(
+        cleanSeries(
+          data.map((i) => ({
+            time: fd(i.trade_date),
+            value: safeNum(i.sma_20),
+          })),
+        ),
+      );
+    }
+    if (sma60SeriesRef.current) {
+      sma60SeriesRef.current.setData(
+        cleanSeries(
+          data.map((i) => ({
+            time: fd(i.trade_date),
+            value: safeNum(i.sma_60),
+          })),
+        ),
+      );
+    }
+    if (kama10SeriesRef.current) {
+      kama10SeriesRef.current.setData(
+        cleanSeries(
+          data.map((i) => ({
+            time: fd(i.trade_date),
+            value: safeNum(i.kama_10),
+          })),
+        ),
+      );
+    }
+    if (bollUpperRef.current && bollLowerRef.current) {
+      bollUpperRef.current.setData(
+        cleanSeries(
+          data.map((i) => ({
+            time: fd(i.trade_date),
+            value: safeNum(i.boll_upper),
+          })),
+        ),
+      );
+      bollLowerRef.current.setData(
+        cleanSeries(
+          data.map((i) => ({
+            time: fd(i.trade_date),
+            value: safeNum(i.boll_lower),
+          })),
+        ),
+      );
+    }
+    if (avwapSeriesRef.current) {
+      avwapSeriesRef.current.setData(
+        cleanSeries(
+          data.map((i) => ({
+            time: fd(i.trade_date),
+            value: safeNum(i.avwap),
+          })),
+        ),
+      );
+    }
 
-    // 3. 渲染副图指标
+    // 3. 副图指标
     volumeSeriesRef.current!.setData(
       data.map((i) => ({
         time: fd(i.trade_date),
-        value: num(i.vol),
+        value: safeNum(i.vol) || 0,
         color: i.close >= i.open ? colors.upColor : colors.downColor,
       })),
     );
@@ -569,63 +526,87 @@ export default function KLineChart({
     macdHistSeriesRef.current!.setData(
       data.map((i) => ({
         time: fd(i.trade_date),
-        value: num(i.macd_hist),
-        color: num(i.macd_hist) >= 0 ? colors.upColor : colors.downColor,
+        value: safeNum(i.macd_hist) || 0,
+        color: (i.macd_hist || 0) >= 0 ? colors.upColor : colors.downColor,
       })),
     );
     macdDifSeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.macd_dif) })),
+      cleanSeries(
+        data.map((i) => ({
+          time: fd(i.trade_date),
+          value: safeNum(i.macd_dif),
+        })),
+      ),
     );
     macdDeaSeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.macd_dea) })),
+      cleanSeries(
+        data.map((i) => ({
+          time: fd(i.trade_date),
+          value: safeNum(i.macd_dea),
+        })),
+      ),
     );
 
     kdjKSeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.kdj_k) })),
+      cleanSeries(
+        data.map((i) => ({ time: fd(i.trade_date), value: safeNum(i.kdj_k) })),
+      ),
     );
     kdjDSeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.kdj_d) })),
+      cleanSeries(
+        data.map((i) => ({ time: fd(i.trade_date), value: safeNum(i.kdj_d) })),
+      ),
     );
     kdjJSeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.kdj_j) })),
+      cleanSeries(
+        data.map((i) => ({ time: fd(i.trade_date), value: safeNum(i.kdj_j) })),
+      ),
     );
 
-    cvdSeriesRef.current!.setData(
-      data.map((i) => ({ time: fd(i.trade_date), value: num(i.cvd) })),
+    // 4. CVD
+    cvdHistRef.current!.setData(
+      data.map((i) => ({
+        time: fd(i.trade_date),
+        value: safeNum(i.delta) || 0,
+        color: (i.delta || 0) >= 0 ? colors.upColor : colors.downColor,
+      })),
+    );
+    cvdLineRef.current!.setData(
+      cleanSeries(
+        data.map((i) => ({ time: fd(i.trade_date), value: safeNum(i.cvd) })),
+      ),
     );
 
-    // 4. 渲染 SQZ (重点修复)
-    // 动量柱状图
+    // 5. SQZ
     squeezeMomentumRef.current!.setData(
       data.map((i) => ({
         time: fd(i.trade_date),
-        value: num(i.squeeze_momentum ?? i.squeeze),
+        value: safeNum(i.squeeze_momentum) || 0,
         color: i.squeeze_on
           ? "#ffeb3b"
-          : num(i.squeeze_momentum ?? i.squeeze) >= 0
+          : (i.squeeze_momentum || 0) >= 0
             ? colors.upColor
             : colors.downColor,
       })),
     );
-
-    // 挤压状态零轴线 (这里原来写的是 i.squeeze_on ? 0 : null，null 会导致报错)
     squeezeOnRef.current!.setData(
-      data
-        .map((i) => ({
+      cleanSeries(
+        data.map((i) => ({
           time: fd(i.trade_date),
-          value: i.squeeze_on ? 0 : NaN, // 如果不用 null，给 NaN 图表会自动断开，不报错
-        }))
-        .filter((item) => !isNaN(item.value)),
-    ); // 过滤掉 NaN，只画挤压状态的点
+          value: i.squeeze_on ? 0 : null,
+        })),
+      ),
+    );
   };
 
+  // 5. 懒加载
   const loadHistoryData = async () => {
     if (isFetchingRef.current || !hasMoreRef.current || !firstDateRef.current)
       return;
     isFetchingRef.current = true;
     setLoadingHistory(true);
     try {
-      const url = `${import.meta.env.VITE_API_URL}/kline?symbol=${symbol}&limit=300&before_date=${firstDateRef.current}${anchorDate ? `&anchor_date=${anchorDate}` : ''}`;
+      const url = `${import.meta.env.VITE_API_URL}/kline?symbol=${symbolRef.current}&limit=300&before_date=${firstDateRef.current}${anchorDate ? `&anchor_date=${anchorDate}` : ""}`;
       const res = await fetch(url);
       const resData = await res.json();
       if (resData.code !== 200 || resData.data.length === 0) {
@@ -645,6 +626,7 @@ export default function KLineChart({
   };
   loadHistoryRef.current = loadHistoryData;
 
+  // 6. 初始加载
   useEffect(() => {
     setLoading(true);
     dataRef.current = [];
@@ -652,7 +634,8 @@ export default function KLineChart({
     hasMoreRef.current = true;
     isFetchingRef.current = false;
 
-    fetch(`${import.meta.env.VITE_API_URL}/kline?symbol=${symbol}&limit=300${anchorDate ? `&anchor_date=${anchorDate}` : ''}`)
+    const url = `${import.meta.env.VITE_API_URL}/kline?symbol=${symbol}&limit=300${anchorDate ? `&anchor_date=${anchorDate}` : ""}`;
+    fetch(url)
       .then((res) => res.json())
       .then((res) => {
         if (res.code !== 200) throw new Error(res.msg);
@@ -673,6 +656,39 @@ export default function KLineChart({
       });
   }, [symbol, anchorDate]);
 
+  // 7. 键盘快捷键
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement) return;
+      const chart = chartRef.current;
+      if (!chart) return;
+
+      const timeScale = chart.timeScale();
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const visibleRange = timeScale.getVisibleLogicalRange();
+        if (visibleRange) {
+          const shift = e.key === "ArrowLeft" ? -1 : 1;
+          timeScale.setVisibleLogicalRange({
+            from: visibleRange.from + shift,
+            to: visibleRange.to + shift,
+          });
+        }
+      }
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const currentSpacing = timeScale.options().barSpacing;
+        let newSpacing = currentSpacing;
+        if (e.key === "ArrowUp") newSpacing = currentSpacing * 1.1;
+        if (e.key === "ArrowDown") newSpacing = currentSpacing * 0.9;
+        timeScale.applyOptions({ barSpacing: Math.max(1, newSpacing) });
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  // 8. 主题切换
   useEffect(() => {
     if (!chartRef.current || !candleSeriesRef.current) return;
     const colors = themes[theme];
@@ -692,19 +708,6 @@ export default function KLineChart({
       wickUpColor: colors.upColor,
       wickDownColor: colors.downColor,
     });
-
-    // 更新水印颜色
-    if (mainLegendRef.current) {
-      mainLegendRef.current.applyOptions({
-        lines: [{ color: colors.textColor, fontSize: 12 }],
-      });
-    }
-    if (subLegendRef.current) {
-      subLegendRef.current.applyOptions({
-        lines: [{ color: colors.textColor, fontSize: 12 }],
-      });
-    }
-
     if (dataRef.current.length > 0) updateAllSeries(dataRef.current);
   }, [theme]);
 
@@ -763,7 +766,136 @@ export default function KLineChart({
         </div>
       )}
 
-      {/* 鼠标跟随 Tooltip (仅 OHLC) */}
+      {/* 主图左上角水印 */}
+      <div
+        style={{
+          position: "absolute",
+          top: "10px",
+          left: "10px",
+          zIndex: 10,
+          pointerEvents: "none",
+          fontSize: "12px",
+          display: "flex",
+          gap: "12px",
+        }}
+      >
+        {overlays.sma20 && (
+          <span style={{ color: "orange" }}>
+            SMA20: {formatNum(hoverData?.sma_20)}
+          </span>
+        )}
+        {overlays.sma60 && (
+          <span style={{ color: "cyan" }}>
+            SMA60: {formatNum(hoverData?.sma_60)}
+          </span>
+        )}
+        {overlays.kama10 && (
+          <span style={{ color: "#ff9800" }}>
+            KAMA10: {formatNum(hoverData?.kama_10)}
+          </span>
+        )}
+        {overlays.boll && (
+          <>
+            <span style={{ color: "gray" }}>
+              BOLL UP: {formatNum(hoverData?.boll_upper)}
+            </span>
+            <span style={{ color: "gray" }}>
+              BOLL DN: {formatNum(hoverData?.boll_lower)}
+            </span>
+          </>
+        )}
+        {overlays.avwap && (
+          <span style={{ color: "magenta" }}>
+            AVWAP: {formatNum(hoverData?.avwap)}
+          </span>
+        )}
+      </div>
+
+      {/* 副图左上角水印 */}
+      <div
+        style={{
+          position: "absolute",
+          top: `${mainPaneHeight + 10}px`,
+          left: "10px",
+          zIndex: 10,
+          pointerEvents: "none",
+          fontSize: "12px",
+          display: "flex",
+          gap: "12px",
+        }}
+      >
+        {subIndicator === "volume" && (
+          <span style={{ color: themes[theme].textColor }}>
+            VOL:{" "}
+            {hoverData?.vol ? (hoverData.vol / 100).toFixed(0) + "手" : "-"}
+          </span>
+        )}
+        {subIndicator === "macd" && (
+          <>
+            <span
+              style={{
+                color:
+                  (hoverData?.macd_hist || 0) >= 0
+                    ? themes[theme].upColor
+                    : themes[theme].downColor,
+              }}
+            >
+              MACD: {formatNum(hoverData?.macd_hist)}
+            </span>
+            <span style={{ color: "orange" }}>
+              DIF: {formatNum(hoverData?.macd_dif)}
+            </span>
+            <span style={{ color: "yellow" }}>
+              DEA: {formatNum(hoverData?.macd_dea)}
+            </span>
+          </>
+        )}
+        {subIndicator === "kdj" && (
+          <>
+            <span style={{ color: "white" }}>
+              K: {formatNum(hoverData?.kdj_k)}
+            </span>
+            <span style={{ color: "yellow" }}>
+              D: {formatNum(hoverData?.kdj_d)}
+            </span>
+            <span style={{ color: "magenta" }}>
+              J: {formatNum(hoverData?.kdj_j)}
+            </span>
+          </>
+        )}
+        {subIndicator === "cvd" && (
+          <>
+            <span style={{ color: "#2962ff" }}>
+              CVD: {hoverData?.cvd?.toLocaleString() || "-"}
+            </span>
+            <span
+              style={{
+                color:
+                  (hoverData?.delta || 0) >= 0
+                    ? themes[theme].upColor
+                    : themes[theme].downColor,
+              }}
+            >
+              Delta: {hoverData?.delta?.toLocaleString() || "-"}
+            </span>
+          </>
+        )}
+        {subIndicator === "squeeze" && (
+          <>
+            <span style={{ color: "yellow" }}>
+              SQZ:{" "}
+              {Number(
+                hoverData?.squeeze_momentum || hoverData?.squeeze || 0,
+              ).toFixed(4)}
+            </span>
+            {hoverData?.squeeze_on && (
+              <span style={{ color: "yellow" }}>【挤压中】</span>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* 鼠标跟随 Tooltip */}
       {hoverData && (
         <div
           style={{
@@ -866,6 +998,15 @@ export default function KLineChart({
       )}
 
       <div ref={chartContainerRef} style={{ width: "100%", height: "100%" }} />
+
+      {/* VPVR 挂载点 */}
+      <VolumeProfile
+        chart={chartRef.current}
+        series={candleSeriesRef.current}
+        symbol={symbol}
+        data={dataRef.current}
+        theme={theme}
+      />
     </div>
   );
 }

@@ -7,38 +7,45 @@ TICKS_ROOT = DATA_ROOT / "ticks"
 CVD_DIR = DATA_ROOT / "daily_cvd"
 
 def aggregate_daily_cvd(symbol: str, trade_date: str) -> dict | None:
-    """
-    读取指定股票某天的逐笔数据，计算日线级别的 Delta 和 CVD。
-    trade_date 格式：YYYY-MM-DD
-    """
-    # 逐笔数据存放路径：data/ticks/trade_date=2026-11-06/symbol=sz000001/
     tick_folder = TICKS_ROOT / f"trade_date={trade_date}" / f"symbol={symbol}"
     if not tick_folder.exists():
         return None
 
     try:
-        # 1. 读取当天所有逐笔数据
         ticks = pl.read_parquet(tick_folder)
         if ticks.is_empty():
             return None
 
-        # 2. 计算当天的主动买量、主动卖量和 Delta
-        # bs_flag: 0=主动买, 1=主动卖, 2=中性 (忽略 2)
+        # 确保 vol 是 Float64
+        ticks = ticks.with_columns(pl.col("vol").cast(pl.Float64))
+
         agg = ticks.select([
-            pl.when(pl.col("bs_flag") == 0).then(pl.col("vol")).otherwise(0).sum().alias("buy_vol"),
-            pl.when(pl.col("bs_flag") == 1).then(pl.col("vol")).otherwise(0).sum().alias("sell_vol"),
+            pl.when(pl.col("bs_flag") == 0).then(pl.col("vol")).otherwise(0.0).sum().alias("buy_vol"),
+            pl.when(pl.col("bs_flag") == 1).then(pl.col("vol")).otherwise(0.0).sum().alias("sell_vol"),
         ])
         
         buy_vol = agg["buy_vol"][0] or 0.0
         sell_vol = agg["sell_vol"][0] or 0.0
         delta = buy_vol - sell_vol
 
+        # 【新增】：以逐笔记录计算日内累积 CVD，用来观察当天的资金力量变化
+        # 这里我们直接提取每笔成交的带符号量，做累加
+        daily_cvd_series = ticks.with_columns(
+            pl.when(pl.col("bs_flag") == 0).then(pl.col("vol"))
+            .when(pl.col("bs_flag") == 1).then(-pl.col("vol"))
+            .otherwise(0.0).alias("signed_vol")
+        ).select(pl.col("signed_vol").cum_sum().alias("daily_cvd")).to_series()
+        
+        # 我们可以把最后一个值（收盘时的日内 CVD）作为今天的最终日内 CVD
+        daily_cvd_final = daily_cvd_series[-1] if len(daily_cvd_series) > 0 else 0.0
+
         return {
             "symbol": symbol,
             "trade_date": trade_date,
             "buy_vol": buy_vol,
             "sell_vol": sell_vol,
-            "delta": delta
+            "delta": delta,           # 每天的总买卖差额
+            "daily_cvd": daily_cvd_final # 当天内的累积差额（收盘时）
         }
     except Exception as e:
         print(f"[WARN] 计算 {symbol} {trade_date} 的 Delta 失败: {e}")

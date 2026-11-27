@@ -186,7 +186,7 @@ async def download_history(symbol: str, param: str, calc_only: bool = False):
             print(f"\n[WARN] {date_str} 彻底失败，已保存断点至 {last_success_date}。")
             break
             
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.7)
 
     if last_success_date and len(trade_days) > 0 and trade_days[-1] == t_date:
         save_progress(symbol, trade_days[-1].strftime("%Y-%m-%d"))

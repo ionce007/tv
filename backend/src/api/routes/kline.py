@@ -1,6 +1,6 @@
 # backend/src/api/routes/kline.py
 from fastapi import APIRouter, HTTPException, Query
-from ..controllers.kline_controller import get_kline_data
+from ..controllers.kline_controller import get_kline_data, get_vpvr_data
 
 router = APIRouter()
 
@@ -29,3 +29,12 @@ async def get_kline(
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
+    
+@router.get("/vpvr")
+async def get_vpvr(
+    symbol: str = Query(...),
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    bins: int = Query(100),
+):
+    return get_vpvr_data(symbol, start_date, end_date, bins)
