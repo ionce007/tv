@@ -16,14 +16,13 @@ export default function VolumeProfile({ chart, series, symbol, data, theme }: Pr
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const debounceRef = useRef<any>(null);
   
-  // 使用 Ref 存储 VPVR 数据，避免触发不必要的 React 重渲染
   const vpvrDataRef = useRef<any>(null);
+  // 用于强制触发重绘
   const [renderTrigger, setRenderTrigger] = useState(0);
   
-  // 记录上一次请求的日期区间，防止重复请求同一区间
   const lastRangeRef = useRef({ start: '', end: '' });
 
-  // 提取的请求逻辑，方便复用
+  // 提取的请求逻辑
   const fetchVpvr = async (startDate: string, endDate: string) => {
     lastRangeRef.current = { start: startDate, end: endDate };
     try {
@@ -33,9 +32,8 @@ export default function VolumeProfile({ chart, series, symbol, data, theme }: Pr
       if (!json.error && json.profile && json.profile.length > 0) {
         vpvrDataRef.current = json;
       } else {
-        vpvrDataRef.current = null; // 没有数据则清空
+        vpvrDataRef.current = null;
       }
-      // 状态自增，触发 Canvas 重绘
       setRenderTrigger(prev => prev + 1);
     } catch (e) {
       console.error("加载VPVR失败:", e);
@@ -57,12 +55,10 @@ export default function VolumeProfile({ chart, series, symbol, data, theme }: Pr
       const startDate = String(data[startIdx].trade_date).substring(0, 10);
       const endDate = String(data[endIdx].trade_date).substring(0, 10);
 
-      // 区间没变则跳过
       if (startDate === lastRangeRef.current.start && endDate === lastRangeRef.current.end) return;
 
       if (debounceRef.current) clearTimeout(debounceRef.current);
       
-      // 用户停止拖拽 500ms 后发起请求
       debounceRef.current = setTimeout(() => {
         fetchVpvr(startDate, endDate);
       }, 500);
@@ -76,14 +72,12 @@ export default function VolumeProfile({ chart, series, symbol, data, theme }: Pr
     };
   }, [chart, data, symbol]); 
 
-  // 2. 核心修复：当切换股票或初始数据加载完成时，自动请求一次 VPVR
+  // 2. 自动加载当前视窗的 VPVR 数据
   useEffect(() => {
     if (!chart || !data || data.length === 0) return;
 
-    // 清空区间记录，防止被前面的逻辑拦截
     lastRangeRef.current = { start: '', end: '' };
     
-    // 延迟 200ms：确保父组件的 fitContent() 已经执行完毕，图表视野已重置
     const timer = setTimeout(() => {
       const range = chart.timeScale().getVisibleLogicalRange();
       if (!range) return;
@@ -100,7 +94,21 @@ export default function VolumeProfile({ chart, series, symbol, data, theme }: Pr
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [symbol, data.length, chart]); // 监听 symbol 和数据长度
+  }, [symbol, data.length, chart]); 
+
+  // 【新增】：监听全局鼠标抬起动作，捕捉分割线拖拽结束
+  useEffect(() => {
+    const handleMouseUp = () => {
+      // 鼠标松开后，稍微延迟一点点，等底层 Canvas 布局完毕，再强制 VPVR 重绘
+      setTimeout(() => {
+        setRenderTrigger(prev => prev + 1);
+      }, 50);
+    };
+    
+    // 绑定到 document 上，确保无论鼠标在哪里松开都能捕获
+    document.addEventListener('mouseup', handleMouseUp);
+    return () => document.removeEventListener('mouseup', handleMouseUp);
+  }, []);
 
   // 3. 绘制高清 Canvas
   useEffect(() => {
@@ -110,12 +118,16 @@ export default function VolumeProfile({ chart, series, symbol, data, theme }: Pr
     if (!ctx) return;
 
     const drawProfile = () => {
-      // 适配高分辨率屏幕 (Retina)
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
       
+      // 【修复】：动态获取当前主图 Pane 的实际高度，确保直方图只画在主图区域
+      const panes = chart.panes();
+      const mainPaneHeight = panes.length > 0 ? panes[0].getHeight() : rect.height;
+
       canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
+      // canvas 高度可以撑满，但我们在绘制时会裁切
+      canvas.height = rect.height * dpr; 
       
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, rect.width, rect.height);
@@ -126,16 +138,19 @@ export default function VolumeProfile({ chart, series, symbol, data, theme }: Pr
       const { poc, profile } = data;
       const maxVol = Math.max(...profile.map((p: any) => p.vol));
       
-      // 右侧留白区的起点与最大宽度
       const rightAxisWidth = 200; 
       const profileStartX = rect.width - rightAxisWidth + 10; 
       const maxBarWidth = rightAxisWidth - 20;
+
+      // 裁剪绘制区域：仅限主图区域
+      ctx.beginPath();
+      ctx.rect(0, 0, rect.width, mainPaneHeight);
+      ctx.clip();
 
       profile.forEach((item: any, index: number) => {
         const y1 = series.priceToCoordinate(item.price);
         if (y1 === null) return;
 
-        // 获取下一个档位的价格，通过两点坐标计算真实像素高度
         let nextPrice;
         if (index < profile.length - 1) {
           nextPrice = profile[index + 1].price;
@@ -144,20 +159,16 @@ export default function VolumeProfile({ chart, series, symbol, data, theme }: Pr
         }
         
         const y2 = series.priceToCoordinate(nextPrice);
-        
-        // 高度 + 1 像素，强行让相邻柱子边缘重叠，消除白缝
         const barHeight = y2 !== null ? Math.abs(y1 - y2) + 1 : 3;
 
         const barWidth = (item.vol / maxVol) * maxBarWidth;
         
-        // POC 为亮红色，普通柱子为半透明蓝色
         if (Math.abs(item.price - poc) < 0.01) {
           ctx.fillStyle = '#ef5350'; 
         } else {
           ctx.fillStyle = theme === 'dark' ? 'rgba(41, 98, 255, 0.4)' : 'rgba(41, 98, 255, 0.6)';
         }
         
-        // y1 是中心坐标，向上偏移一半高度以中心对齐
         ctx.fillRect(profileStartX, y1 - barHeight / 2, barWidth, barHeight);
       });
     };

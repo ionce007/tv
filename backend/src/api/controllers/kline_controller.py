@@ -9,41 +9,41 @@ from src.analysis.indicators import calc_all_indicators, add_anchored_vwap
 BASIC_INFO_FILE = DATA_ROOT / "basic_info.parquet"
 CAPITAL_CHANGES_FILE = DATA_ROOT / "capital_changes.parquet"
 CVD_DIR = DATA_ROOT / "daily_cvd"
-TICKS_ROOT = DATA_ROOT / "ticks"
 
 def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anchor_date: str | None = None):
     """
     获取指定股票的前复权 K 线，并计算全套指标、动态换手率、AVWAP 和日线 CVD。
     """
+    # 1. 加载基础 K 线数据
     df = load_qfq(symbol)
     if df.is_empty():
         return None
 
-    # 1. 基础指标计算
+    # 2. 计算基础指标（包含均线、MACD、KDJ等）
     df = calc_all_indicators(df)
     
+    # 3. 【核心修复】：调用 TTM Squeeze 计算
     # 把 SQZ 指标算进去！
     from src.analysis.indicators import add_ttm_squeeze
     df = add_ttm_squeeze(df)
-    
-    # 2. 计算 AVWAP (如果前端未传，默认锚定 1 年前的今天)
-    # 如果前端没传，默认不截取（即从前端的 limit 截取的起点开始算）
+        
+    # 4. 计算 AVWAP
     if anchor_date:
         df = add_anchored_vwap(df, anchor_date=anchor_date)
     else:
-        # 不传日期，意味着从数据的第一天开始累积，曲线平滑
         df = add_anchored_vwap(df) 
-    df = add_anchored_vwap(df, anchor_date=anchor_date)
 
-    # 3. 动态历史换手率计算
+    # 5. 动态历史换手率计算
     tdx_symbol_val = symbol
     current_float_shares = 0.0
     
+    # 从基础信息中获取流通股本
     if BASIC_INFO_FILE.exists():
         basic_df = pl.read_parquet(BASIC_INFO_FILE).filter(pl.col("tdx_symbol") == tdx_symbol_val)
         if not basic_df.is_empty():
             current_float_shares = basic_df["float_shares"][0] or 0.0
     
+    # 从股本变迁表中获取历史动态股本
     shares_df = pl.DataFrame()
     if CAPITAL_CHANGES_FILE.exists():
         shares_df = pl.read_parquet(CAPITAL_CHANGES_FILE).filter(pl.col("tdx_symbol") == tdx_symbol_val)
@@ -52,6 +52,7 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anch
         df = df.with_columns(pl.col("trade_date").cast(pl.Utf8)).sort("trade_date")
         shares_df = shares_df.with_columns(pl.col("change_date").cast(pl.Utf8)).sort("change_date")
         
+        # 使用 asof join 匹配历史每一天的流通股本
         df = df.join_asof(
             shares_df.select(["change_date", "prev_float_shares", "new_float_shares"]),
             left_on="trade_date",
@@ -59,6 +60,7 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anch
             strategy="backward"
         )
         
+        # 处理缺失值：如果匹配不到，用变迁前股本或当前股本兜底
         first_event_prev = shares_df["prev_float_shares"][0] if len(shares_df) > 0 and shares_df["prev_float_shares"][0] > 0 else current_float_shares
         fallback_shares = first_event_prev if first_event_prev > 0 else current_float_shares
         
@@ -66,6 +68,7 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anch
             pl.coalesce([pl.col("new_float_shares"), pl.lit(fallback_shares)]).alias("current_float_shares")
         )
         
+        # 极端情况下的零值防御
         df = df.with_columns(
             pl.when(pl.col("current_float_shares") <= 0)
             .then(fallback_shares)
@@ -75,35 +78,30 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anch
     else:
         df = df.with_columns(pl.lit(current_float_shares).alias("current_float_shares"))
 
+    # 计算真实换手率 (vol 单位通常是股或手，这里假设单位为股。如果为手，需要 * 100)
     df = df.with_columns([
         pl.when(pl.col("current_float_shares") > 0)
-        .then((pl.col("vol")) / pl.col("current_float_shares") * 100)
+        .then((pl.col("vol") / pl.col("current_float_shares")) * 100)
         .otherwise(0.0)
         .alias("turnover_rate")
     ])
 
+    # 清理中间计算列
     drop_cols = ["change_date", "prev_float_shares", "new_float_shares", "current_float_shares"]
     df = df.drop([c for c in drop_cols if c in df.columns])
 
-    # 4. 合并日线 CVD
+    # 5. 合并日线 CVD (每日Delta和累计CVD)
     cvd_file = CVD_DIR / f"symbol={symbol}" / "data.parquet"
     if cvd_file.exists():
-        # cvd_df = pl.read_parquet(cvd_file).select(["trade_date", "cvd"])
-        cvd_df = pl.read_parquet(cvd_file).select(["trade_date", "cvd", "delta", "daily_cvd"])
-        
+        cvd_df = pl.read_parquet(cvd_file).select(["trade_date", "cvd", "delta"])
         df = df.join(cvd_df, on="trade_date", how="left")
-        
-        # 对于没有逐笔数据的日子，填充为 0 (或者前向填充，根据你的业务口径)
-        # df = df.with_columns(pl.col("cvd").fill_null(0.0))
-        df = df.with_columns([
-            pl.col("cvd").fill_null(0.0),
-            pl.col("delta").fill_null(0.0),
-            pl.col("daily_cvd").fill_null(0.0)
-        ])
     else:
-        df = df.with_columns(pl.lit(0.0).alias("cvd"))
+        df = df.with_columns([
+            pl.lit(None).cast(pl.Float64).alias("cvd"),
+            pl.lit(None).cast(pl.Float64).alias("delta")
+        ])
 
-    # 5. 过滤日期与切片返回
+    # 6. 过滤日期与切片返回
     if before_date:
         df_slice = df.filter(pl.col("trade_date") < before_date)
     else:
@@ -114,22 +112,23 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, anch
         
     df_result = df_slice.tail(limit)
     
-    # 6. 数据清洗
+    # 7. 数据清洗（将 NaN 转为 null，防止前端绘图报错）
     float_cols = [c for c, t in zip(df_result.columns, df_result.dtypes) if t == pl.Float64]
     df_result = df_result.with_columns([
-        # pl.col(c).fill_nan(None).fill_null(0.0) for c in float_cols
         pl.col(c).fill_nan(None) for c in float_cols
     ])
     
     return df_result.to_dicts()
 
+# ================= VPVR 数据接口 =================
+
 def get_vpvr_data(symbol: str, start_date: str, end_date: str, bins: int = 100):
     """
     获取指定日期区间的 VPVR。
-    优先读取逐笔数据，如果没有，则降级使用日线估算。
+    优先读取本地逐笔数据，如果没有，则降级使用日线估算。
     """
     # 1. 尝试读取本地逐笔数据
-    tick_pattern = str(TICKS_ROOT / "trade_date=*" / f"symbol={symbol}" / "*.parquet")
+    tick_pattern = str(DATA_ROOT / "ticks" / "trade_date=*" / f"symbol={symbol}" / "*.parquet")
     
     try:
         # 用 pl.scan_parquet 过滤出该日期区间的数据
@@ -189,7 +188,52 @@ def get_vpvr_data(symbol: str, start_date: str, end_date: str, bins: int = 100):
         return {"error": str(e), "profile": []}
 
 def get_vpvr_fallback(symbol, start_date, end_date, bins):
-    """降级方案：用日线估算（你原本前端的算法搬到后端）"""
-    # 这里可以复用 load_qfq 的数据，用日线的 high low 均摊成交量。
-    # 为了简洁，这里暂略，直接返回空表示失败。
-    return {"error": "no tick data available", "profile": []}
+    """降级方案：用日线估算（当逐笔数据缺失时）"""
+    try:
+        df = load_qfq(symbol)
+        if df.is_empty():
+            return {"error": "no data", "profile": []}
+            
+        df = df.filter((pl.col("trade_date") >= start_date) & (pl.col("trade_date") <= end_date))
+        if df.is_empty():
+            return {"error": "no data in range", "profile": []}
+            
+        min_price = df["low"].min()
+        max_price = df["high"].max()
+        if max_price == min_price:
+            return {"min_price": min_price, "max_price": max_price, "profile": []}
+            
+        bin_size = (max_price - min_price) / bins
+        
+        # 用日线的 high/low 去均摊成交量
+        result = []
+        for i in range(bins):
+            # 简化的日线估算，实际工程中可用 Polars 的 explode 加速
+            price_level = min_price + (i + 0.5) * bin_size
+            
+            # 粗略估算：用当日成交量除以价格区间来分配
+            total_vol = 0.0
+            for row in df.iter_rows(named=True):
+                if row["low"] <= price_level <= row["high"]:
+                    total_vol += row["vol"] / max(1, int((row["high"] - row["low"]) / bin_size) + 1)
+            
+            result.append({
+                "bin_idx": i,
+                "price": price_level,
+                "vol": total_vol,
+                "buy": total_vol / 2,
+                "sell": total_vol / 2
+            })
+            
+        result_df = pl.DataFrame(result)
+        poc_row = result_df.sort("vol", descending=True).head(1)
+        poc_price = poc_row["price"][0] if poc_row.height > 0 else None
+        
+        return {
+            "min_price": min_price,
+            "max_price": max_price,
+            "poc": poc_price,
+            "profile": result
+        }
+    except Exception as e:
+        return {"error": str(e), "profile": []}
