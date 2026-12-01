@@ -5,19 +5,22 @@
 #   包含基础均线、BOLL、MACD、KDJ、CVD、AVWAP 及高级指标。
 # 用法:
 #   在 API 控制器中调用，例如：
-#   df = calc_all_indicators(df, sma_period=20, macd_fast=12)
+#       df = calc_all_indicators(df, sma_period=20, macd_fast=12)
 # ==============================================================================
 
 import polars as pl
 import numpy as np
 
+
 def add_sma(df: pl.DataFrame, windows: list[int] = [5, 10, 20, 60]) -> pl.DataFrame:
     cols = [pl.col("close").rolling_mean(window_size=w).alias(f"sma_{w}") for w in windows]
     return df.with_columns(cols)
 
+
 def add_ema(df: pl.DataFrame, windows: list[int] = [12, 26]) -> pl.DataFrame:
     cols = [pl.col("close").ewm_mean(span=w, adjust=False).alias(f"ema_{w}") for w in windows]
     return df.with_columns(cols)
+
 
 def add_macd(df: pl.DataFrame, fast: int = 12, slow: int = 26, signal: int = 9) -> pl.DataFrame:
     ema_fast = pl.col("close").ewm_mean(span=fast, adjust=False)
@@ -26,8 +29,11 @@ def add_macd(df: pl.DataFrame, fast: int = 12, slow: int = 26, signal: int = 9) 
     dea = dif.ewm_mean(span=signal, adjust=False)
     macd = (dif - dea) * 2
     return df.with_columns([
-        dif.alias("macd_dif"), dea.alias("macd_dea"), macd.alias("macd_hist")
+        dif.alias("macd_dif"),
+        dea.alias("macd_dea"),
+        macd.alias("macd_hist")
     ])
+
 
 def add_kdj(df: pl.DataFrame, n: int = 9, m1: int = 3, m2: int = 3) -> pl.DataFrame:
     low_n = pl.col("low").rolling_min(window_size=n)
@@ -39,8 +45,11 @@ def add_kdj(df: pl.DataFrame, n: int = 9, m1: int = 3, m2: int = 3) -> pl.DataFr
     d = k.ewm_mean(alpha=1/m2, adjust=False)
     j = 3 * k - 2 * d
     return df.with_columns([
-        k.alias("kdj_k"), d.alias("kdj_d"), j.alias("kdj_j")
+        k.alias("kdj_k"),
+        d.alias("kdj_d"),
+        j.alias("kdj_j")
     ])
+
 
 def add_rsi(df: pl.DataFrame, window: int = 14) -> pl.DataFrame:
     delta = pl.col("close").diff()
@@ -52,6 +61,7 @@ def add_rsi(df: pl.DataFrame, window: int = 14) -> pl.DataFrame:
     rsi = 100 - (100 / (1 + rs))
     return df.with_columns(rsi.alias(f"rsi_{window}"))
 
+
 def add_bollinger_bands(df: pl.DataFrame, window: int = 20, num_std: float = 2.0) -> pl.DataFrame:
     mid = pl.col("close").rolling_mean(window_size=window)
     std = pl.col("close").rolling_std(window_size=window)
@@ -61,6 +71,7 @@ def add_bollinger_bands(df: pl.DataFrame, window: int = 20, num_std: float = 2.0
         (mid - num_std * std).alias("boll_lower")
     ])
 
+
 def add_atr(df: pl.DataFrame, window: int = 14) -> pl.DataFrame:
     prev_close = pl.col("close").shift(1)
     tr1 = pl.col("high") - pl.col("low")
@@ -69,6 +80,7 @@ def add_atr(df: pl.DataFrame, window: int = 14) -> pl.DataFrame:
     tr = pl.max_horizontal(tr1, tr2, tr3)
     atr = tr.ewm_mean(alpha=1/window, adjust=False)
     return df.with_columns(atr.alias(f"atr_{window}"))
+
 
 def add_kama(df: pl.DataFrame, n: int = 10, fast: int = 2, slow: int = 30) -> pl.DataFrame:
     close = df["close"].to_numpy()
@@ -87,6 +99,7 @@ def add_kama(df: pl.DataFrame, n: int = 10, fast: int = 2, slow: int = 30) -> pl
         kama[i] = kama[i-1] + sc * (close[i] - kama[i-1])
     return df.with_columns(pl.Series(f"kama_{n}", kama))
 
+
 def add_chop(df: pl.DataFrame, window: int = 14) -> pl.DataFrame:
     high, low, close = pl.col("high"), pl.col("low"), pl.col("close")
     tr = pl.max_horizontal(high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs())
@@ -96,18 +109,25 @@ def add_chop(df: pl.DataFrame, window: int = 14) -> pl.DataFrame:
     chop_val = 100 * (atr_sum / (hh - ll)).log10() / np.log10(window)
     return df.with_columns(chop_val.alias(f"chop_{window}"))
 
+
 def add_connors_rsi(df: pl.DataFrame, rsi_period: int = 3, streak_period: int = 2, rank_period: int = 100) -> pl.DataFrame:
     close = df["close"].to_numpy()
     length = len(close)
-    if length < rank_period: return df
+    if length < rank_period:
+        return df
+
     delta = np.diff(close, prepend=close[0])
     gain = np.where(delta > 0, delta, 0)
     loss = np.where(delta < 0, -delta, 0)
+
     def wilder_smooth(arr, period):
         out = np.zeros_like(arr)
-        if len(arr) > 0: out[0] = arr[0]
-        for i in range(1, len(arr)): out[i] = out[i-1] + (arr[i] - out[i-1]) / period
+        if len(arr) > 0:
+            out[0] = arr[0]
+        for i in range(1, len(arr)):
+            out[i] = out[i-1] + (arr[i] - out[i-1]) / period
         return out
+
     avg_gain = wilder_smooth(gain, rsi_period)
     avg_loss = wilder_smooth(loss, rsi_period)
     rs = avg_gain / np.where(avg_loss == 0, 1e-9, avg_loss)
@@ -115,9 +135,13 @@ def add_connors_rsi(df: pl.DataFrame, rsi_period: int = 3, streak_period: int = 
 
     streak = np.zeros(length)
     for i in range(1, length):
-        if close[i] > close[i-1]: streak[i] = max(streak[i-1] + 1, 1) if streak[i-1] >= 0 else 1
-        elif close[i] < close[i-1]: streak[i] = min(streak[i-1] - 1, -1) if streak[i-1] <= 0 else -1
-        else: streak[i] = 0
+        if close[i] > close[i-1]:
+            streak[i] = max(streak[i-1] + 1, 1) if streak[i-1] >= 0 else 1
+        elif close[i] < close[i-1]:
+            streak[i] = min(streak[i-1] - 1, -1) if streak[i-1] <= 0 else -1
+        else:
+            streak[i] = 0
+
     streak_gain = np.where(streak > 0, streak, 0)
     streak_loss = np.where(streak < 0, -streak, 0)
     streak_avg_gain = wilder_smooth(streak_gain, streak_period)
@@ -127,18 +151,22 @@ def add_connors_rsi(df: pl.DataFrame, rsi_period: int = 3, streak_period: int = 
 
     roc = np.zeros(length)
     roc[1:] = (close[1:] - close[:-1]) / close[:-1]
+
     percent_rank = np.zeros(length)
     for i in range(rank_period, length):
         window = roc[i-rank_period+1:i+1]
         percent_rank[i] = np.sum(window < roc[i]) / rank_period * 100
+
     crsi = (rsi_price + rsi_streak + percent_rank) / 3
     return df.with_columns(pl.Series("crsi", crsi))
+
 
 def add_ulcer_index(df: pl.DataFrame, window: int = 14) -> pl.DataFrame:
     rolling_max = pl.col("close").rolling_max(window_size=window)
     drawdown = ((pl.col("close") - rolling_max) / rolling_max) * 100
     ulcer = (drawdown ** 2).rolling_mean(window_size=window).sqrt()
     return df.with_columns(ulcer.alias(f"ulcer_{window}"))
+
 
 def add_pring_ksk_enhanced(df: pl.DataFrame, k: float = 1.0, use_log_returns: bool = False, smooth_method: str = "sma") -> pl.DataFrame:
     periods = [10, 15, 20, 30, 40, 65, 75, 100, 195, 265, 390, 530]
@@ -154,6 +182,7 @@ def add_pring_ksk_enhanced(df: pl.DataFrame, k: float = 1.0, use_log_returns: bo
         ksk_expr = term if ksk_expr is None else ksk_expr + term
     return df.with_columns((ksk_expr / 10).alias(f"pring_ksk_enh_k{k}"))
 
+
 def add_ttm_squeeze(df: pl.DataFrame, bb_len: int = 20, bb_mult: float = 2.0, kc_len: int = 20, kc_mult: float = 1.5) -> pl.DataFrame:
     # 1. 布林带
     df = df.with_columns([
@@ -164,7 +193,7 @@ def add_ttm_squeeze(df: pl.DataFrame, bb_len: int = 20, bb_mult: float = 2.0, kc
         (pl.col("bb_mid") + bb_mult * pl.col("bb_std")).alias("bb_upper"),
         (pl.col("bb_mid") - bb_mult * pl.col("bb_std")).alias("bb_lower")
     ])
-    
+
     # 2. 肯特纳通道
     prev_close = pl.col("close").shift(1)
     tr = pl.max_horizontal(
@@ -173,7 +202,6 @@ def add_ttm_squeeze(df: pl.DataFrame, bb_len: int = 20, bb_mult: float = 2.0, kc
         (pl.col("low") - prev_close).abs()
     )
     df = df.with_columns(tr.alias("_tr"))
-    
     df = df.with_columns([
         pl.col("close").ewm_mean(span=kc_len, adjust=False).alias("kc_mid"),
         pl.col("_tr").ewm_mean(span=kc_len, adjust=False).alias("kc_atr")
@@ -182,16 +210,15 @@ def add_ttm_squeeze(df: pl.DataFrame, bb_len: int = 20, bb_mult: float = 2.0, kc
         (pl.col("kc_mid") + kc_mult * pl.col("kc_atr")).alias("kc_upper"),
         (pl.col("kc_mid") - kc_mult * pl.col("kc_atr")).alias("kc_lower")
     ])
-    
+
     # 3. 挤压状态
     squeeze_on = (pl.col("bb_upper") < pl.col("kc_upper")) & (pl.col("bb_lower") > pl.col("kc_lower"))
-    
+
     # 4. 动量 (用最高最低价的中点与收盘价的差值，保证有正负且波动明显)
     highest_high = pl.col("high").rolling_max(window_size=bb_len)
     lowest_low = pl.col("low").rolling_min(window_size=bb_len)
     mid_line = (highest_high + lowest_low) / 2
     delta = pl.col("close") - mid_line
-    
     momentum = delta.ewm_mean(span=10, adjust=False)
 
     # 5. 为了防止数值太小，强制按当日收盘价进行归一化放大（让柱子在 -1 到 1 左右波动）
@@ -201,6 +228,7 @@ def add_ttm_squeeze(df: pl.DataFrame, bb_len: int = 20, bb_mult: float = 2.0, kc
         squeeze_on.alias("squeeze_on"),
         momentum_norm.alias("squeeze_momentum")
     ]).drop(["_tr", "bb_mid", "bb_std", "kc_mid", "kc_atr", "bb_upper", "bb_lower", "kc_upper", "kc_lower"])
+
 
 def add_vwap(df: pl.DataFrame, window: int = None) -> pl.DataFrame:
     typical_price = (pl.col("high") + pl.col("low") + pl.col("close")) / 3
@@ -217,6 +245,7 @@ def add_vwap(df: pl.DataFrame, window: int = None) -> pl.DataFrame:
         name = f"vwap_{window}"
     return df.with_columns(vwap_val.alias(name))
 
+
 def add_anchored_vwap(df: pl.DataFrame, anchor_date: str = None) -> pl.DataFrame:
     tp = (pl.col("high") + pl.col("low") + pl.col("close")) / 3
     if anchor_date:
@@ -230,13 +259,29 @@ def add_anchored_vwap(df: pl.DataFrame, anchor_date: str = None) -> pl.DataFrame
     avwap = pl.when(cum_vol == 0).then(None).otherwise(cum_tp_vol / cum_vol)
     return df.with_columns(avwap.alias("avwap"))
 
+
+# ★ 新增：均量线（成交量移动平均）================================================
+# - 对 vol 列做简单移动平均（SMA）
+# - 成交量不受复权影响，qfq / hfq / none 计算结果一致，无需区分 adjust_type
+# - periods 依次映射到 vol_ma1 / vol_ma2 / vol_ma3（最多 3 条，超出部分忽略）
+# - 窗口未满的前 n-1 行为 null，API 层统一清洗后前端 safeNum 自动跳过
+# - 前提：df 已按 trade_date 升序排列（与其它 MA 类指标同一前提）
+# ============================================================================
+def add_vol_ma(df: pl.DataFrame, periods: list[int] = [5, 10, 20]) -> pl.DataFrame:
+    cols = []
+    for i, n in enumerate(periods[:3], start=1):
+        n = max(1, int(n))
+        cols.append(pl.col("vol").rolling_mean(window_size=n).alias(f"vol_ma{i}"))
+    return df.with_columns(cols)
+
+
 # === 核心聚合入口，支持动态参数 ===
 def calc_all_indicators(
-    df: pl.DataFrame, 
-    sma_period: int = 20, 
+    df: pl.DataFrame,
+    sma_period: int = 20,
     boll_period: int = 20,
-    macd_fast: int = 12, 
-    macd_slow: int = 26, 
+    macd_fast: int = 12,
+    macd_slow: int = 26,
     macd_signal: int = 9,
     kdj_period: int = 9
 ) -> pl.DataFrame:

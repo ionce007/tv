@@ -1,4 +1,5 @@
 # scripts/download_all.py
+# 全市场日线数据下载脚本，支持增量和全量下载
 import asyncio, sys
 from src.ingest.bulk import main
 

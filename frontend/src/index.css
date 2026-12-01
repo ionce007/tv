@@ -4,3 +4,15 @@ body {
   padding: 0;
   overflow: hidden;
 }
+
+/* ===== TradingView 风格参数对话框：数字输入框常显步进箭头 ===== */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  opacity: 1;
+  -webkit-appearance: inner-spin-button;
+  display: block;
+}
+input[type="number"] {
+  -moz-appearance: spinner;
+  appearance: auto;
+}
