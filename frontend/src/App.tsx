@@ -1,6 +1,15 @@
 // src/App.tsx
+// ==============================================================================
+// 修改说明（参数弹窗组件化重构 + SMC 参数齿轮）:
+//   - 各指标参数弹窗的字段定义/初值解析/写回规则全部迁至 src/paramRegistry.ts
+//   - 弹窗 UI 渲染迁至 src/components/ParamDialog.tsx（模态 + 可拖动 + 分组节标题）
+//   - 本文件不再包含任何指标特定的弹窗逻辑：
+//     新增指标参数弹窗 = 只改 paramRegistry.ts（SMC 已注册，齿轮见下方 ⚙ 按钮）
+// ==============================================================================
 import { useState, useEffect, useRef } from "react";
 import KLineChart from "./components/KLineChart";
+import ParamDialog from "./components/ParamDialog";
+import { resolveParamDescriptor } from "./paramRegistry";
 import { themes } from "./themes";
 import type { ThemeType } from "./themes";
 
@@ -29,60 +38,16 @@ const ALL_SUB_INDICATORS: { id: SubIndicatorType; name: string }[] = [
   { id: "squeeze", name: "SQZ (挤压)" },
 ];
 
-const DEFAULT_WATCHLIST = [
-  "sh600000", "sz300053", "sh600036", "sz000001", "sh601318",
-];
+// ★ 默认自选清单支持 VITE_DEFAULT_WATCHLIST 环境变量覆盖
+//   env 格式：逗号分隔、带 sh/sz/bj 前缀的小写代码；修改 .env 后需重启 vite（不走热更新）
+const parseWatchlist = (s: string) =>
+  s.split(",").map((x) => x.trim()).filter(Boolean);
 
-// ==================================================================
-// ★ 新增：参数对话框表单定义（TradingView 风格）
-//  - title:    标题栏中显示的指标名，如 "[VOL]指标参数调整 (日线)"
-//  - fields:   每个参数一行，label 为行标签（截图中的 "日移动平均;"），step 为步进器步长
-//  - defaults: 打开对话框时的兜底默认值（当前值不足时补位）
-//  - 键名 = 齿轮 target（'volume' 特殊映射到 indicatorParams['vol_ma']）
-// ==================================================================
-type ParamFormField = { label: string; step?: number };
-const PARAM_FORMS: Record<string, { title: string; fields: ParamFormField[]; defaults: string[] }> = {
-  volume: {
-    title: "VOL",
-    fields: [
-      { label: "日移动平均", step: 1 },
-      { label: "日移动平均", step: 1 },
-      { label: "日移动平均", step: 1 },
-    ],
-    defaults: ["5", "10", "20"],
-  },
-  macd: {
-    title: "MACD",
-    fields: [
-      { label: "快线 EMA 周期", step: 1 },
-      { label: "慢线 EMA 周期", step: 1 },
-      { label: "信号线周期", step: 1 },
-    ],
-    defaults: ["12", "26", "9"],
-  },
-  kdj: {
-    title: "KDJ",
-    fields: [
-      { label: "N 周期", step: 1 },
-      { label: "M1", step: 1 },
-      { label: "M2", step: 1 },
-    ],
-    defaults: ["9", "3", "3"],
-  },
-  boll: {
-    title: "BOLL",
-    fields: [
-      { label: "周期", step: 1 },
-      { label: "标准差倍数", step: 0.1 },
-    ],
-    defaults: ["20", "2.0"],
-  },
-  rsi: {
-    title: "RSI",
-    fields: [{ label: "周期", step: 1 }],
-    defaults: ["14"],
-  },
-};
+const DEFAULT_WATCHLIST = import.meta.env.VITE_DEFAULT_WATCHLIST
+  ? parseWatchlist(import.meta.env.VITE_DEFAULT_WATCHLIST)
+  : parseWatchlist(
+      "sz300005,sh600110,sz002079,sz002418,sz300123,sz000969,sh600332,sh600366,sz002267,sz300053,sh600000,sh688535,sh603271",
+    );
 
 function App() {
   const [symbol, setSymbol] = useState("sh600000");
@@ -93,6 +58,8 @@ function App() {
     "volume",
   ]);
   const [isVpvrVisible, setIsVpvrVisible] = useState(false);
+  // SMC 显示开关（控制主图 BOS/CHoCH、订单块、FVG、EQH/EQL、溢价/折价区）
+  const [isSmcVisible, setIsSmcVisible] = useState(false);
   const [adjustType, setAdjustType] = useState<"qfq" | "hfq" | "none">("qfq");
   const [overlays, setOverlays] = useState({
     sma20: true,
@@ -101,24 +68,25 @@ function App() {
     boll: false,
     avwap: false,
   });
-
-  // vol_ma：三条均量线周期，随请求体 indicators 传给后端
+  // ★ AVWAP：avwap_anchor / avwap_source / avwap_bands / avwap_bands_mult 四键
+  //   （各指标弹窗的字段结构/初值/写回规则见 src/paramRegistry.ts）
   const [indicatorParams, setIndicatorParams] = useState<Record<string, any>>({
     macd: "12,26,9",
     kdj: "9,3,3",
     boll: "20,2.0",
     rsi: "14",
     vol_ma: "5,10,20", // 三条均量线周期（MA1, MA2, MA3）
+    avwap_anchor: "", // AVWAP 锚定日期（空 = 上市日）
+    avwap_source: "hlc3", // 权重价格源（hlc3/hl2/ohlc4/close/open/high/low）
+    avwap_bands: "off", // 标准差带开关（on/off，纯前端显隐）
+    avwap_bands_mult: "2.0", // 标准差倍数（min 0 / step 0.5）
   });
 
-  // 当前弹窗目标指标（齿轮 target）
+  // 当前弹窗目标指标（齿轮 target）—— 表单结构由 paramRegistry 按此 target 解析
   const [activeParamTarget, setActiveParamTarget] = useState<string | null>(null);
-  // ★ 新增：对话框内可编辑的草稿值（点"确定"才写回 indicatorParams，模仿 TradingView）
-  const [paramDraft, setParamDraft] = useState<string[]>([]);
 
   const [isOverlaysOpen, setIsOverlaysOpen] = useState(false);
   const [isSubOpen, setIsSubOpen] = useState(false);
-
   const dropdownRef = useRef<HTMLDivElement>(null);
   const subDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -185,39 +153,9 @@ function App() {
     });
   };
 
-  const handleParamChange = (indicator: string, value: string) => {
-    setIndicatorParams((prev) => ({ ...prev, [indicator]: value }));
-  };
-
-  // ★ 新增：打开参数对话框（初始化草稿值）
-  // 齿轮 target -> 参数键映射：volume -> vol_ma，其余同名
-  const openParamDialog = (target: string) => {
-    setActiveParamTarget(target);
-    const form = PARAM_FORMS[target];
-    if (!form || form.fields.length === 0) {
-      setParamDraft([]); // main / cvd / delta / squeeze 等无可编辑字段
-      return;
-    }
-    const key = target === "volume" ? "vol_ma" : target;
-    const current = String(indicatorParams[key] ?? "");
-    const values = current.split(",").map((s) => s.trim()).filter(Boolean);
-    // 以当前值优先、不足处用默认值补位，保证每行都有初值
-    setParamDraft(form.fields.map((_, i) => values[i] ?? form.defaults[i] ?? ""));
-  };
-
-  // ★ 新增：确定 —— 校验并写回参数（仅在值变化时触发重算）
-  const handleParamOk = () => {
-    if (!activeParamTarget) return;
-    const key = activeParamTarget === "volume" ? "vol_ma" : activeParamTarget;
-    const cleaned = paramDraft.map((s) => s.trim()).filter(Boolean);
-    if (cleaned.length > 0) {
-      const joined = cleaned.join(",");
-      if (joined !== String(indicatorParams[key] ?? "")) {
-        handleParamChange(key, joined);
-      }
-    }
-    setActiveParamTarget(null);
-  };
+  // 打开参数弹窗：字段结构/初值解析/写回规则全部由 paramRegistry 描述，
+  // App 不含任何指标特定逻辑（旧版 openParamDialog/handleParamOk 已迁出）
+  const openParamDialog = (target: string) => setActiveParamTarget(target);
 
   const colors = themes[theme];
 
@@ -232,25 +170,9 @@ function App() {
     outline: "none",
   };
 
-  // ★ 新增：数字步进输入框样式（配合 index.css 的常显步进箭头规则）
-  const numberInputStyle: React.CSSProperties = {
-    width: 72,
-    padding: "4px 6px",
-    background: colors.inputBg,
-    border: `1px solid ${colors.inputBorder}`,
-    color: colors.textColor,
-    borderRadius: "4px",
-    fontSize: "13px",
-    outline: "none",
-  };
-
-  // 当前弹窗的表单定义（无定义时给安全兜底）
-  const activeForm = activeParamTarget
-    ? PARAM_FORMS[activeParamTarget] ?? {
-        title: activeParamTarget.toUpperCase(),
-        fields: [],
-        defaults: [],
-      }
+  // 当前弹窗的描述符（由 paramRegistry 解析；null = 弹窗关闭）
+  const dialogDesc = activeParamTarget
+    ? resolveParamDescriptor(activeParamTarget, overlays.avwap)
     : null;
 
   return (
@@ -287,7 +209,6 @@ function App() {
           <h2 style={{ margin: 0, fontSize: "16px", whiteSpace: "nowrap" }}>
             📈 量化终端
           </h2>
-
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <div style={{ display: "flex", gap: "5px" }}>
               <input
@@ -321,7 +242,6 @@ function App() {
               </button>
             </div>
           </div>
-
           <div
             style={{
               width: "1px",
@@ -329,7 +249,6 @@ function App() {
               background: colors.headerBorder,
             }}
           />
-
           {/* 复权下拉框 */}
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <span style={{ fontSize: "13px", opacity: 0.8 }}>复权:</span>
@@ -343,7 +262,6 @@ function App() {
               <option value="none">不复权</option>
             </select>
           </div>
-
           <div
             style={{
               width: "1px",
@@ -351,7 +269,6 @@ function App() {
               background: colors.headerBorder,
             }}
           />
-
           {/* 主图指标下拉多选 */}
           <div
             style={{
@@ -425,7 +342,6 @@ function App() {
               </div>
             )}
           </div>
-
           {/* VPVR 控制 */}
           <label
             style={{
@@ -440,10 +356,41 @@ function App() {
               type="checkbox"
               checked={isVpvrVisible}
               onChange={(e) => setIsVpvrVisible(e.target.checked)}
-            />
+            />{" "}
             VPVR
           </label>
-
+          {/* SMC 开关（Smart Money Concepts） */}
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "4px",
+              cursor: "pointer",
+              fontSize: "13px",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={isSmcVisible}
+              onChange={(e) => setIsSmcVisible(e.target.checked)}
+            />{" "}
+            SMC
+          </label>
+          {/* SMC 参数齿轮 → paramRegistry.smc 描述符（31 字段分组面板） */}
+          <button
+            onClick={() => openParamDialog("smc")}
+            title="SMC 参数"
+            style={{
+              background: "transparent",
+              border: "none",
+              color: colors.textColor,
+              cursor: "pointer",
+              fontSize: "13px",
+              padding: "0 2px",
+            }}
+          >
+            ⚙
+          </button>
           <div
             style={{
               width: "1px",
@@ -451,7 +398,6 @@ function App() {
               background: colors.headerBorder,
             }}
           />
-
           {/* 副图指标下拉多选 */}
           <div
             style={{
@@ -530,7 +476,6 @@ function App() {
               </div>
             )}
           </div>
-
           <button
             onClick={toggleTheme}
             style={{
@@ -561,140 +506,38 @@ function App() {
             adjustType={adjustType}
             onSwitchSymbol={handleSwitchSymbol}
             onOpenParams={openParamDialog}
+            smcVisible={isSmcVisible}
           />
         </div>
       </div>
 
-      {/* ★ 重写：TradingView 风格参数对话框
-          - 红色标题栏：[VOL]指标参数调整 (日线)
-          - 每个参数一行：数字步进输入框 + 标签（如 "日移动平均;"）
-          - 底部 确定 / 取消：点确定才写回参数并触发重算 */}
-      {activeParamTarget && activeForm && (
-        <div
-          style={{
-            position: "fixed",
-            top: 0,
-            left: 0,
-            width: "100vw",
-            height: "100vh",
-            backgroundColor: "rgba(0,0,0,0.6)",
-            zIndex: 1000,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
+      {/* 通用参数弹窗（模态 + 可拖动）：确定/取消是唯一关闭途径。
+          字段结构/初值/写回规则全部来自 paramRegistry 的描述符，
+          本处只做状态接线：onOk 写回 indicatorParams，onCancel 仅关闭。 */}
+      {dialogDesc && (
+        <ParamDialog
+          key={dialogDesc.id}
+          title={dialogDesc.title}
+          fields={dialogDesc.fields}
+          hint={dialogDesc.hint}
+          allowRestore={dialogDesc.allowRestore}
+          colors={colors}
+          theme={theme}
+          initialValues={dialogDesc.fromParams(indicatorParams)}
+          onOk={(vals) => {
+            const patch = dialogDesc.toParams(vals);
+            if (Object.keys(patch).length > 0) {
+              setIndicatorParams((prev) => {
+                const changed = Object.keys(patch).some(
+                  (k) => String(prev[k] ?? "") !== patch[k],
+                );
+                return changed ? { ...prev, ...patch } : prev; // 值未变 → 原引用返回，不触发重取
+              });
+            }
+            setActiveParamTarget(null);
           }}
-          onClick={() => setActiveParamTarget(null)}
-        >
-          <div
-            style={{
-              background: colors.headerBg,
-              borderRadius: "8px",
-              width: "360px",
-              border: `1px solid ${colors.headerBorder}`,
-              overflow: "hidden",
-              boxShadow: "0 8px 30px rgba(0,0,0,0.45)",
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* 标题栏（红色，同 TradingView） */}
-            <div
-              style={{
-                background: "#d32f2f",
-                color: "#ffffff",
-                padding: "9px 14px",
-                fontSize: "14px",
-                fontWeight: 700,
-                letterSpacing: "0.2px",
-              }}
-            >
-              {activeParamTarget === "main"
-                ? "主图参数设置"
-                : `[${activeForm.title}]指标参数调整 (日线)`}
-            </div>
-
-            {/* 表单体 */}
-            <div style={{ padding: "18px 16px 14px" }}>
-              {activeParamTarget === "main" ? (
-                <div style={{ fontSize: "13px", opacity: 0.8 }}>
-                  提示：主图当前绑定的是均线 (SMA/BOLL 等)，暂无独立可调参数。
-                </div>
-              ) : activeForm.fields.length === 0 ? (
-                <div style={{ fontSize: "13px", opacity: 0.8 }}>
-                  该指标暂无可调参数。
-                </div>
-              ) : (
-                activeForm.fields.map((f, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "10px",
-                      marginBottom: "12px",
-                    }}
-                  >
-                    <input
-                      type="number"
-                      min={0}
-                      step={f.step ?? 1}
-                      value={paramDraft[i] ?? ""}
-                      onChange={(e) =>
-                        setParamDraft((prev) =>
-                          prev.map((x, j) => (j === i ? e.target.value : x)),
-                        )
-                      }
-                      style={numberInputStyle}
-                    />
-                    <span style={{ fontSize: "13px", color: colors.textColor }}>
-                      {f.label};
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {/* 底部按钮 */}
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "flex-end",
-                gap: "10px",
-                padding: "0 16px 16px",
-              }}
-            >
-              {activeForm.fields.length > 0 && (
-                <button
-                  onClick={handleParamOk}
-                  style={{
-                    padding: "6px 18px",
-                    background: "#2962ff",
-                    border: "none",
-                    color: "#fff",
-                    borderRadius: "4px",
-                    cursor: "pointer",
-                    fontSize: "13px",
-                  }}
-                >
-                  确定
-                </button>
-              )}
-              <button
-                onClick={() => setActiveParamTarget(null)}
-                style={{
-                  padding: "6px 15px",
-                  background: "transparent",
-                  border: `1px solid ${colors.headerBorder}`,
-                  color: colors.textColor,
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                  fontSize: "13px",
-                }}
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        </div>
+          onCancel={() => setActiveParamTarget(null)}
+        />
       )}
     </div>
   );

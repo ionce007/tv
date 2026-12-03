@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Query, HTTPException
 from src.api.controllers.kline_controller import get_kline_data, get_vpvr_data
 from src.api.controllers.indicator_controller import get_indicators_data
+from ..controllers.smc_controller import get_smc_data
 from src.api.schemas import IndicatorRequest
 import polars as pl
 from config import DATA_ROOT
@@ -42,7 +43,7 @@ async def get_indicators(req: IndicatorRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-# 3. VPVR 接口保持不变
+# 3. 基础信息接口
 @router.get("/basic_info")
 async def get_basic_info(symbol: str = Query(...)):
     basic_file = DATA_ROOT / "basic_info.parquet"
@@ -65,5 +66,23 @@ async def get_vpvr(
     try:
         # 将 adjust_type 透传给 controller
         return get_vpvr_data(symbol, start_date, end_date, bins, adjust_type)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# 5. SMC (Smart Money Concepts) 接口
+# swing_length: swing 检测窗口（pivot 前后各看 N 根），默认 10，越小越灵敏
+@router.get("/smc")
+async def get_smc(
+    symbol: str = Query(...),
+    limit: int = Query(300),
+    before_date: str | None = Query(None),
+    adjust_type: str = Query("qfq"),
+    swing_length: int = Query(10)
+):
+    try:
+        data = get_smc_data(symbol, limit, before_date, adjust_type, swing_length)
+        if data is None:
+            return {"code": 200, "msg": "no data", "data": None}
+        return {"code": 200, "msg": "success", "data": data}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
