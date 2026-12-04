@@ -1,19 +1,17 @@
 // src/App.tsx
 // ==============================================================================
-// 修改说明（参数弹窗组件化重构 + SMC 参数齿轮）:
-//   - 各指标参数弹窗的字段定义/初值解析/写回规则全部迁至 src/paramRegistry.ts
-//   - 弹窗 UI 渲染迁至 src/components/ParamDialog.tsx（模态 + 可拖动 + 分组节标题）
-//   - 本文件不再包含任何指标特定的弹窗逻辑：
-//     新增指标参数弹窗 = 只改 paramRegistry.ts（SMC 已注册，齿轮见下方 ⚙ 按钮）
+// 修改说明（新增 流动性结构与订单流）:
+// - OverlaysState 新增 liquidity（主图下拉勾选项「流动性结构与订单流」，默认关闭）
+// - indicatorParams 新增 liquidity_* 全量默认值（分布参数纯前端即时重算；
+//   Delta 数据源由前端自动探测逐笔接口，无则日K线估算）
 // ==============================================================================
 import { useState, useEffect, useRef } from "react";
 import KLineChart from "./components/KLineChart";
 import ParamDialog from "./components/ParamDialog";
-import { resolveParamDescriptor } from "./paramRegistry";
+import { resolveParamDescriptor, getDefaultAvwapAnchor } from "./paramRegistry";
 import { themes } from "./themes";
 import type { ThemeType } from "./themes";
 
-// 统一使用 VITE_API_URL（与 KLineChart.tsx / VolumeProfile.tsx / .env 一致）
 const API_BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8081/api";
 
 const formatSymbol = (input: string): string => {
@@ -27,22 +25,42 @@ const formatSymbol = (input: string): string => {
   return code;
 };
 
-type SubIndicatorType = "volume" | "macd" | "kdj" | "cvd" | "delta" | "squeeze";
+type SubIndicatorType =
+  | "volume" | "macd" | "kdj" | "cvd" | "delta" | "squeeze" | "wyckoff";
 
-const ALL_SUB_INDICATORS: { id: SubIndicatorType; name: string }[] = [
-  { id: "volume", name: "成交量" },
-  { id: "macd", name: "MACD" },
-  { id: "kdj", name: "KDJ" },
-  { id: "cvd", name: "CVD (累积)" },
-  { id: "delta", name: "Delta (单日)" },
-  { id: "squeeze", name: "SQZ (挤压)" },
+const ALL_SUB_INDICATORS: { id: SubIndicatorType; name: string; short: string }[] = [
+  { id: "volume", name: "成交量", short: "成交量" },
+  { id: "macd", name: "MACD", short: "MACD" },
+  { id: "kdj", name: "KDJ", short: "KDJ" },
+  { id: "cvd", name: "CVD (累积)", short: "CVD" },
+  { id: "delta", name: "Delta (单日)", short: "Delta" },
+  { id: "squeeze", name: "SQZ (挤压)", short: "SQZ" },
+  { id: "wyckoff", name: "WYCK(威科夫波动与成交量)", short: "WYCK" },
 ];
 
-// ★ 默认自选清单支持 VITE_DEFAULT_WATCHLIST 环境变量覆盖
-//   env 格式：逗号分隔、带 sh/sz/bj 前缀的小写代码；修改 .env 后需重启 vite（不走热更新）
-const parseWatchlist = (s: string) =>
-  s.split(",").map((x) => x.trim()).filter(Boolean);
+const OVERLAY_LABELS: Record<keyof OverlaysState, string> = {
+  sma: "SMA",
+  kama: "KAMA",
+  boll: "BOLL",
+  avwap: "AVWAP",
+  smc: "SMC",
+  profitunity: "Profitunity",
+  fibstop: "斐波那契移动止损",
+  liquidity: "流动性结构与订单流",
+};
 
+interface OverlaysState {
+  sma: boolean;
+  kama: boolean;
+  boll: boolean;
+  avwap: boolean;
+  smc: boolean;
+  profitunity: boolean;
+  fibstop: boolean;
+  liquidity: boolean;
+}
+
+const parseWatchlist = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 const DEFAULT_WATCHLIST = import.meta.env.VITE_DEFAULT_WATCHLIST
   ? parseWatchlist(import.meta.env.VITE_DEFAULT_WATCHLIST)
   : parseWatchlist(
@@ -58,33 +76,134 @@ function App() {
     "volume",
   ]);
   const [isVpvrVisible, setIsVpvrVisible] = useState(false);
-  // SMC 显示开关（控制主图 BOS/CHoCH、订单块、FVG、EQH/EQL、溢价/折价区）
-  const [isSmcVisible, setIsSmcVisible] = useState(false);
   const [adjustType, setAdjustType] = useState<"qfq" | "hfq" | "none">("qfq");
-  const [overlays, setOverlays] = useState({
-    sma20: true,
-    sma60: false,
-    kama10: false,
+
+  const [overlays, setOverlays] = useState<OverlaysState>({
+    sma: true,
+    kama: false,
     boll: false,
     avwap: false,
+    smc: false,
+    profitunity: false,
+    fibstop: false,
+    liquidity: false,
   });
-  // ★ AVWAP：avwap_anchor / avwap_source / avwap_bands / avwap_bands_mult 四键
-  //   （各指标弹窗的字段结构/初值/写回规则见 src/paramRegistry.ts）
+
   const [indicatorParams, setIndicatorParams] = useState<Record<string, any>>({
     macd: "12,26,9",
     kdj: "9,3,3",
     boll: "20,2.0",
     rsi: "14",
-    vol_ma: "5,10,20", // 三条均量线周期（MA1, MA2, MA3）
-    avwap_anchor: "", // AVWAP 锚定日期（空 = 上市日）
-    avwap_source: "hlc3", // 权重价格源（hlc3/hl2/ohlc4/close/open/high/low）
-    avwap_bands: "off", // 标准差带开关（on/off，纯前端显隐）
-    avwap_bands_mult: "2.0", // 标准差倍数（min 0 / step 0.5）
+    vol_ma: "5,10,20",
+    // ---- SMA ----
+    sma_count: "2",
+    sma_w1: "20",
+    sma_w2: "60",
+    sma_w3: "30",
+    sma_w4: "",
+    // ---- KAMA ----
+    kama_count: "1",
+    kama_w1: "10",
+    kama_w2: "20",
+    kama_w3: "",
+    kama_w4: "",
+    // ---- AVWAP（锚定日期默认 = 最近一年） ----
+    avwap_anchor: getDefaultAvwapAnchor(),
+    avwap_source: "hlc3",
+    avwap_bands: "off",
+    avwap_bands_mult: "2.0",
+    // ---- WYCK(威科夫波动与成交量) ----
+    wyckoff_threshold_mode: "ATR 倍数",
+    wyckoff_atr_mult: "2",
+    wyckoff_atr_length: "14",
+    wyckoff_percent: "1",
+    wyckoff_points: "10",
+    wyckoff_source: "影线",
+    wyckoff_tolerance: "0",
+    wyckoff_tag_reads: "on",
+    wyckoff_show_dash: "on",
+    wyckoff_dash_pos: "右上",
+    wyckoff_dash_size: "小",
+    wyckoff_show_zigzag: "on",
+    wyckoff_zigzag_width: "2",
+    wyckoff_show_provisional: "on",
+    wyckoff_show_labels: "on",
+    wyckoff_label_detail: "成交量",
+    wyckoff_label_size: "小",
+    wyckoff_bull_color: "#089981",
+    wyckoff_bear_color: "#f23645",
+    wyckoff_shade_columns: "on",
+    // ---- Profitunity(利润统一) ----
+    profitunity_jaw_len: "13",
+    profitunity_jaw_off: "8",
+    profitunity_teeth_len: "8",
+    profitunity_teeth_off: "5",
+    profitunity_lips_len: "5",
+    profitunity_lips_off: "3",
+    profitunity_side: "多空",
+    profitunity_use_wm1: "on",
+    profitunity_angulation: "1",
+    profitunity_use_wm2: "on",
+    profitunity_use_wm3: "on",
+    profitunity_zone_filter: "on",
+    profitunity_exit_mode: "收盘穿越牙齿线",
+    profitunity_show_alligator: "on",
+    profitunity_show_fractals: "on",
+    profitunity_show_stops: "on",
+    profitunity_zone_bars: "on",
+    profitunity_show_trades: "on",
+    profitunity_bull_color: "#089981",
+    profitunity_bear_color: "#f23645",
+    profitunity_gray_color: "#787b86",
+    profitunity_jaw_color: "#ab47bc",
+    profitunity_teeth_color: "#ff9800",
+    profitunity_lips_color: "#ffd700",
+    profitunity_show_dash: "on",
+    profitunity_dash_pos: "右上",
+    profitunity_dash_size: "小",
+    // ---- 斐波那契移动止损 ----
+    fibstop_L: "20",
+    fibstop_R: "1",
+    fibstop_labels: "off",
+    fibstop_level: "-0.382",
+    fibstop_custom: "off",
+    fibstop_custom_level: "1.618",
+    fibstop_trigger: "收盘价",
+    fibstop_up_color: "#089981",
+    fibstop_down_color: "#f23645",
+    fibstop_show_fib: "on",
+    fibstop_f0_color: "#089981",
+    fibstop_fm_color: "#1e42b0",
+    fibstop_f1_color: "#f23645",
+    fibstop_shadows: "on",
+    // ---- 流动性结构与订单流（Delta 数据源自动探测） ----
+    liquidity_lookback: "300",
+    liquidity_weighted: "off",
+    liquidity_va_percent: "70",
+    liquidity_smoothing: "3",
+    liquidity_show_heatmap: "on",
+    liquidity_heatmap_transp: "40",
+    liquidity_show_poc: "on",
+    liquidity_show_void: "on",
+    liquidity_show_va: "on",
+    liquidity_curve_res: "2",
+    liquidity_curve_offset: "100",
+    liquidity_bull_color: "#089981",
+    liquidity_bear_color: "#f23645",
+    liquidity_show_delta: "on",
+    liquidity_delta_intensity: "50",
+    liquidity_delta_width: "100",
+    liquidity_delta_ema: "5",
+    liquidity_show_bubbles: "on",
+    liquidity_vol_threshold: "2",
+    liquidity_bubble_min: "极小",
+    liquidity_bubble_max: "特大",
+    liquidity_show_dash: "on",
+    liquidity_dash_pos: "右上",
+    liquidity_dash_size: "小",
   });
 
-  // 当前弹窗目标指标（齿轮 target）—— 表单结构由 paramRegistry 按此 target 解析
   const [activeParamTarget, setActiveParamTarget] = useState<string | null>(null);
-
   const [isOverlaysOpen, setIsOverlaysOpen] = useState(false);
   const [isSubOpen, setIsSubOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -139,7 +258,7 @@ function App() {
 
   const toggleTheme = () => setTheme(theme === "dark" ? "light" : "dark");
 
-  const toggleOverlay = (key: keyof typeof overlays) =>
+  const toggleOverlay = (key: keyof OverlaysState) =>
     setOverlays((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const handleSubIndicatorToggle = (id: SubIndicatorType) => {
@@ -153,8 +272,6 @@ function App() {
     });
   };
 
-  // 打开参数弹窗：字段结构/初值解析/写回规则全部由 paramRegistry 描述，
-  // App 不含任何指标特定逻辑（旧版 openParamDialog/handleParamOk 已迁出）
   const openParamDialog = (target: string) => setActiveParamTarget(target);
 
   const colors = themes[theme];
@@ -170,7 +287,6 @@ function App() {
     outline: "none",
   };
 
-  // 当前弹窗的描述符（由 paramRegistry 解析；null = 弹窗关闭）
   const dialogDesc = activeParamTarget
     ? resolveParamDescriptor(activeParamTarget, overlays.avwap)
     : null;
@@ -284,7 +400,7 @@ function App() {
               onClick={() => setIsOverlaysOpen(!isOverlaysOpen)}
               style={{
                 ...selectStyle,
-                minWidth: "120px",
+                minWidth: "170px",
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
@@ -292,9 +408,9 @@ function App() {
             >
               <span>
                 {" "}
-                {Object.entries(overlays)
-                  .filter(([_, v]) => v)
-                  .map(([k]) => k.toUpperCase())
+                {(Object.keys(overlays) as (keyof OverlaysState)[])
+                  .filter((k) => overlays[k])
+                  .map((k) => OVERLAY_LABELS[k])
                   .join(", ") || "未选择"}{" "}
               </span>
               <span style={{ fontSize: "10px" }}>▼</span>
@@ -315,10 +431,10 @@ function App() {
                   display: "flex",
                   flexDirection: "column",
                   gap: "8px",
-                  minWidth: "120px",
+                  minWidth: "180px",
                 }}
               >
-                {Object.keys(overlays).map((key) => (
+                {(Object.keys(overlays) as (keyof OverlaysState)[]).map((key) => (
                   <label
                     key={key}
                     style={{
@@ -331,17 +447,37 @@ function App() {
                   >
                     <input
                       type="checkbox"
-                      checked={overlays[key as keyof typeof overlays]}
-                      onChange={() =>
-                        toggleOverlay(key as keyof typeof overlays)
-                      }
+                      checked={overlays[key]}
+                      onChange={() => toggleOverlay(key)}
                     />
-                    {key.toUpperCase()}
+                    {OVERLAY_LABELS[key]}
                   </label>
                 ))}
               </div>
             )}
+            {/* SMC 参数齿轮（快捷入口） */}
+            <button
+              onClick={() => openParamDialog("smc")}
+              title="SMC 参数"
+              style={{
+                background: "transparent",
+                border: "none",
+                color: colors.textColor,
+                cursor: "pointer",
+                fontSize: "13px",
+                padding: "0 2px",
+              }}
+            >
+              ⚙
+            </button>
           </div>
+          <div
+            style={{
+              width: "1px",
+              height: "20px",
+              background: colors.headerBorder,
+            }}
+          />
           {/* VPVR 控制 */}
           <label
             style={{
@@ -359,38 +495,6 @@ function App() {
             />{" "}
             VPVR
           </label>
-          {/* SMC 开关（Smart Money Concepts） */}
-          <label
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              cursor: "pointer",
-              fontSize: "13px",
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={isSmcVisible}
-              onChange={(e) => setIsSmcVisible(e.target.checked)}
-            />{" "}
-            SMC
-          </label>
-          {/* SMC 参数齿轮 → paramRegistry.smc 描述符（31 字段分组面板） */}
-          <button
-            onClick={() => openParamDialog("smc")}
-            title="SMC 参数"
-            style={{
-              background: "transparent",
-              border: "none",
-              color: colors.textColor,
-              cursor: "pointer",
-              fontSize: "13px",
-              padding: "0 2px",
-            }}
-          >
-            ⚙
-          </button>
           <div
             style={{
               width: "1px",
@@ -422,12 +526,7 @@ function App() {
               <span>
                 {" "}
                 {subIndicators
-                  .map(
-                    (id) =>
-                      ALL_SUB_INDICATORS.find((i) => i.id === id)?.name.split(
-                        " ",
-                      )[0],
-                  )
+                  .map((id) => ALL_SUB_INDICATORS.find((i) => i.id === id)?.short)
                   .join(", ") || "未选择"}{" "}
               </span>
               <span style={{ fontSize: "10px" }}>▼</span>
@@ -448,7 +547,7 @@ function App() {
                   display: "flex",
                   flexDirection: "column",
                   gap: "8px",
-                  minWidth: "150px",
+                  minWidth: "200px",
                 }}
               >
                 {ALL_SUB_INDICATORS.map((ind) => (
@@ -492,7 +591,6 @@ function App() {
             {theme === "dark" ? "☀️ 浅色" : "🌙 深色"}
           </button>
         </div>
-
         {/* 图表区域 */}
         <div style={{ flex: 1, position: "relative" }}>
           <KLineChart
@@ -506,19 +604,15 @@ function App() {
             adjustType={adjustType}
             onSwitchSymbol={handleSwitchSymbol}
             onOpenParams={openParamDialog}
-            smcVisible={isSmcVisible}
           />
         </div>
       </div>
-
-      {/* 通用参数弹窗（模态 + 可拖动）：确定/取消是唯一关闭途径。
-          字段结构/初值/写回规则全部来自 paramRegistry 的描述符，
-          本处只做状态接线：onOk 写回 indicatorParams，onCancel 仅关闭。 */}
+      {/* 通用参数弹窗（模态 + 可拖动） */}
       {dialogDesc && (
         <ParamDialog
           key={dialogDesc.id}
           title={dialogDesc.title}
-          fields={dialogDesc.fields}
+          fields={dialogDesc.fields as any}
           hint={dialogDesc.hint}
           allowRestore={dialogDesc.allowRestore}
           colors={colors}
@@ -531,7 +625,7 @@ function App() {
                 const changed = Object.keys(patch).some(
                   (k) => String(prev[k] ?? "") !== patch[k],
                 );
-                return changed ? { ...prev, ...patch } : prev; // 值未变 → 原引用返回，不触发重取
+                return changed ? { ...prev, ...patch } : prev;
               });
             }
             setActiveParamTarget(null);

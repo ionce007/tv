@@ -1,0 +1,74 @@
+77:type SubIndicatorType =
+86:interface OverlaysState {
+97:interface Props {
+111:const hexToRgba = (hex: string, alpha: number): string => {
+119:const safeColor = (v: string, dflt: string) =>
+122:const VOL_MA_COLORS = ["#ffeb3b", "#26c6da", "#e040fb"];
+123:const VOL_MA_DEFAULT = "5,10,20";
+125:const SMA_COLORS = ["orange", "cyan", "#e040fb", "#7e57c2"];
+126:const KAMA_COLORS = ["#ff9800", "#26c6da", "#ba68c8", "#fff176"];
+128:const AVWAP_BULL = "#089981";
+129:const AVWAP_BEAR = "#f23645";
+130:const AVWAP_NEUTRAL = "#787b86";
+131:const AVWAP_BANDS_COLOR = "#787b86";
+133:const SMC_BULL = "#089981";
+134:const SMC_BEAR = "#f23645";
+135:const SMC_MONO_BULL = "#b2b5be";
+136:const SMC_MONO_BEAR = "#5d606b";
+137:const SMC_MTF_BLUE = "#2157f3";
+138:const SMC_INTERNAL_OB_BULL = "rgba(49,121,245,0.20)";
+139:const SMC_INTERNAL_OB_BEAR = "rgba(247,124,128,0.20)";
+140:const SMC_SWING_OB_BULL = "rgba(24,72,204,0.20)";
+141:const SMC_SWING_OB_BEAR = "rgba(178,40,51,0.20)";
+142:const SMC_FVG_BULL = "rgba(0,255,104,0.30)";
+143:const SMC_FVG_BEAR = "rgba(255,0,8,0.30)";
+144:const SMC_SIZE_MAP: Record<string, number> = { 极小: 10, 小: 11, 普通: 12 };
+145:const smcKindText = (kind: string): string =>
+148:const WYCKOFF_LABEL_SIZE_MAP: Record<string, number> = {
+153:const WYCKOFF_DASH_SIZE_MAP: Record<string, number> = {
+158:const WYCKOFF_DASH_POS_MAP: Record<string, string> = {
+166:const PFT_DASH_COLORS: WyckoffDashColors = {
+176:const LQD_BUBBLE_RADIUS: Record<string, number> = {
+184:const parseMultiLines = (
+205:const measurePaneTops = (
+238:type TitlePart = { text: string; color?: string; target?: string };
+239:type GearZone = {
+247:class IndicatorTitlePrimitive implements ISeriesPrimitive<Time> {
+365:type SmcDrawStructure = {
+375:type SmcDrawSwingPoint = {
+382:type SmcDrawOB = {
+389:type SmcDrawEqual = {
+398:type SmcDrawFVG = {
+405:type SmcDrawTrailing = {
+415:type SmcDrawZone = {
+423:type SmcDrawMtf = { idx: number; price: number; label: string };
+424:type SmcDrawData = {
+435:class SmcDrawPrimitive implements ISeriesPrimitive<Time> {
+696:type WyckoffDrawSegment = {
+705:type WyckoffDrawLabel = {
+714:type WyckoffDrawData = {
+719:class WyckoffChartPrimitive implements ISeriesPrimitive<Time> {
+819:type WyckoffDashRow = {
+826:type WyckoffDashColors = {
+834:type WyckoffDashPosition =
+840:class WyckoffDashboardPrimitive implements ISeriesPrimitive<Time> {
+953:type PftDrawSegment = {
+962:type PftDrawBubble = {
+971:type PftDrawGlyph = {
+979:type PftDrawData = {
+985:class ProfitunityChartPrimitive implements ISeriesPrimitive<Time> {
+1115:type FtsRect = {
+1122:type FtsSeg = { x1: number; x2: number; y: number; color: string };
+1123:type FtsDiag = {
+1130:type FtsDot = { idx: number; price: number; dir: 1 | -1 };
+1131:type FtsDrawData = {
+1140:class FibStopChartPrimitive implements ISeriesPrimitive<Time> {
+1286:type LqdRectEl = {
+1295:type LqdLineEl = {
+1303:type LqdVSegEl = {
+1310:type LqdPolyEl = {
+1316:type LqdCircleEl = {
+1323:type LqdTagEl = {
+1332:type LqdDrawData = {
+1342:class LiquidityChartPrimitive implements ISeriesPrimitive<Time> {
+1573:export default function KLineChart({

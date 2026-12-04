@@ -1,6 +1,6 @@
 # backend/src/api/routes/kline.py
 from fastapi import APIRouter, Query, HTTPException
-from src.api.controllers.kline_controller import get_kline_data, get_vpvr_data
+from src.api.controllers.kline_controller import get_kline_data, get_vpvr_data, get_ticks_data
 from src.api.controllers.indicator_controller import get_indicators_data
 from ..controllers.smc_controller import get_smc_data
 from src.api.schemas import IndicatorRequest
@@ -60,7 +60,7 @@ async def get_vpvr(
     symbol: str = Query(...), 
     start_date: str = Query(...), 
     end_date: str = Query(...), 
-    bins: int = Query(100),
+    bins: int = Query(300),
     adjust_type: str = Query("qfq")  # <--- 新增复权参数
 ):
     try:
@@ -83,6 +83,27 @@ async def get_smc(
         data = get_smc_data(symbol, limit, before_date, adjust_type, swing_length)
         if data is None:
             return {"code": 200, "msg": "no data", "data": None}
+        return {"code": 200, "msg": "success", "data": data}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# 6. 逐笔成交聚合接口（LIQ 指标 Delta 数据源，约定见 HANDOF §5）
+# 前端 tickData.ts：GET /ticks?symbol=&start_date=&end_date= （8s 超时）
+# 返回 {code:200, data:[{time, price, volume, side}]} —— 按「交易日×方向」聚合
+# 6. 逐笔成交聚合接口（LIQ Delta 数据源）—— 同步 def：FastAPI 自动放入线程池，
+# 重聚合期间不阻塞事件循环（其它接口保持响应）
+@router.get("/ticks")
+def get_ticks(
+    symbol: str = Query(...),
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    refresh: bool = Query(False, description="跳过 TTL 缓存强制重算"),
+):
+    try:
+        data = get_ticks_data(symbol, start_date, end_date, refresh=refresh)
+        if not data:
+            return {"code": 200, "msg": "no tick data", "data": []}
         return {"code": 200, "msg": "success", "data": data}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
