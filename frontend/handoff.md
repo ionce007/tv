@@ -75,3 +75,23 @@
 - **#37** 变更列表后沿用旧索引（删 3 行后 `$ip` 失效）→ 删改后必重定位
 - **#38** PowerShell 数组字面量内 `+` 拼接陷阱（逗号优先于加号，静默生成错数组，theme 行丢失）→ 直接赋值，禁数组内拼接
 - **#39** PowerShell 5.1 + 无 BOM UTF-8 中文 = 解析期乱码（14 条 ParserError）→ `.ps1` 纯 ASCII，中文走数据文件（显式 UTF8 读 + U+FFFD 检测）
+
+## 二、给 stage-4 handoff 的定稿内容（可直接粘贴）
+--------------------------------
+
+**当前态**
+
+*   `src/components/KLineChart.tsx`：1645 行；三闸绿（`npx tsc --noEmit` / `npx eslint <两个文件>` / `npx vitest run` = 9 files · 54 passed）。
+*   `src/chart/useFib.ts`：199 行；头行 3 条豁免（`max-lines-max-lines-per-function`？——**以文件实际头行为准，不要抄我这句话**，它是 `--fix` 裁剪后的实测 3 条：`max-lines-per-function, react-hooks/refs, react-hooks/exhaustive-deps`）。
+*   契约：入 5（`fibResultRef, dataRef,\dataVersion, indicatorParams, overlays`）/ 返 2（`fibResult, fibDraw`）；refs 三行留组件。
+*   已入库且已推送：全部代码变动都在 `b248dd3` 一笔 squash 里（含 .bak，已后续清退）；取回锚 `b248dd3`。
+
+**坑账本（按伤到我们的程度排序）**
+
+1.  **基线证人的作用域必须先从 `git log` 措辞推导，再选 HEAD~1** —— squash 会静默作废一切 per-stage 假设（\[0b\]/\[2b\] 两条假 FAIL 的共同根因）。
+2.  **OCR 行号/标识符不可信** —— 本阶段五个幻觉（`ldx`/`y1`/`y2`/`yTop`/`yBottom`）全部由磁盘报告 + 机械分类器清零；定位必须出自磁盘证据。
+3.  **PowerShell 嵌套群组子表达式在第一个参数位置**：`Need (-not ([regex]::IsMatch(...)))` 期待括号群组而不是表达式——嵌套即解析失败，整脚本零执行（v2 实证，也顺带证明了零写盘框架有效）。
+4. **`2>$null` 吞线索（v1 审计实证）**：git 子命令调用一律 `2>&1`，把 stderr 捕获进诊断信息，不许静默。
+5. **豁免头流程**：拷贝 useLiquidity.ts 头行后，必须用 `eslint --fix` 按本文件实际触发情况裁剪死指令；
+   useFib.ts 终版 3 条：max-lines-per-function / react-hooks/refs / react-hooks/exhaustive-deps。
+6. **行尾/BOM/换行一致性不能只活在假设里**：审计 [4] 段实测把关（三文件同风格、无混合换行、无 BOM），每阶段保持。
