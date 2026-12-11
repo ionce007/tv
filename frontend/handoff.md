@@ -95,3 +95,11 @@
 5. **豁免头流程**：拷贝 useLiquidity.ts 头行后，必须用 `eslint --fix` 按本文件实际触发情况裁剪死指令；
    useFib.ts 终版 3 条：max-lines-per-function / react-hooks/refs / react-hooks/exhaustive-deps。
 6. **行尾/BOM/换行一致性不能只活在假设里**：审计 [4] 段实测把关（三文件同风格、无混合换行、无 BOM），每阶段保持。
+
+- stage-4 done: dynamic sub-chart effect (245 lines) moved byte-verbatim from
+  src/components/KLineChart.tsx to src/chart/useDynamicSubCharts.ts (9-param contract,
+  ref types extracted from source useRef generics, not hand-transcribed). Dead
+  HistogramSeries import removed; hook eslint header 3 directives (all content-justified).
+  Gates: tsc green, eslint 0/0, vitest 9 files 54 passed (baseline unchanged).
+  Manual regression 4/4 + console clean. Scripts and .bak deleted.
+  Component 1644 -> 1401 lines. Zero-point for stage-5: next HEAD + clean tree.
