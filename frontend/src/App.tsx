@@ -5,38 +5,46 @@
 // - indicatorParams 新增 liquidity_* 全量默认值（分布参数纯前端即时重算；
 //   Delta 数据源由前端自动探测逐笔接口，无则日K线估算）
 // ==============================================================================
-import { useState, useEffect, useRef } from "react";
+// —— lint 修复（重构期间）:
+// - indicatorParams: Record<string, any> → Record<string, string>（默认值全为字符串）
+// - adjustType onChange: as any → as 字面量联合
+// - ParamDialog fields: as any → as ComponentProps<typeof ParamDialog>["fields"]
+//   （治本需 paramRegistry/ParamDialog 的 field 类型对齐，属后续步骤；此处先消 any 保行为）
+// - SubIndicatorType / OverlaysState 改从 chart/types 导入（单一事实源，消除双份定义）
+// ==============================================================================
+import { useState, useEffect, useRef, type ComponentProps } from "react";
 import KLineChart from "./components/KLineChart";
 import ParamDialog from "./components/ParamDialog";
 import { resolveParamDescriptor, getDefaultAvwapAnchor } from "./paramRegistry";
 import { themes } from "./themes";
 import type { ThemeType } from "./themes";
+import type { OverlaysState, SubIndicatorType } from "./chart/types";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8081/api";
 
 const formatSymbol = (input: string): string => {
   const code = input.trim().toLowerCase();
-  if (code.startsWith("sh") || code.startsWith("sz") || code.startsWith("bj")) return code;
+  if (code.startsWith("sh") || code.startsWith("sz") || code.startsWith("bj"))
+    return code;
   if (/^\d{6}$/.test(code)) {
     if (code.startsWith("6")) return `sh${code}`;
     if (code.startsWith("0") || code.startsWith("3")) return `sz${code}`;
-    if (code.startsWith("4") || code.startsWith("8") || code.startsWith("9")) return `bj${code}`;
+    if (code.startsWith("4") || code.startsWith("8") || code.startsWith("9"))
+      return `bj${code}`;
   }
   return code;
 };
 
-type SubIndicatorType =
-  | "volume" | "macd" | "kdj" | "cvd" | "delta" | "squeeze" | "wyckoff";
-
-const ALL_SUB_INDICATORS: { id: SubIndicatorType; name: string; short: string }[] = [
-  { id: "volume", name: "成交量", short: "成交量" },
-  { id: "macd", name: "MACD", short: "MACD" },
-  { id: "kdj", name: "KDJ", short: "KDJ" },
-  { id: "cvd", name: "CVD (累积)", short: "CVD" },
-  { id: "delta", name: "Delta (单日)", short: "Delta" },
-  { id: "squeeze", name: "SQZ (挤压)", short: "SQZ" },
-  { id: "wyckoff", name: "WYCK(威科夫波动与成交量)", short: "WYCK" },
-];
+const ALL_SUB_INDICATORS: { id: SubIndicatorType; name: string; short: string }[] =
+  [
+    { id: "volume", name: "成交量", short: "成交量" },
+    { id: "macd", name: "MACD", short: "MACD" },
+    { id: "kdj", name: "KDJ", short: "KDJ" },
+    { id: "cvd", name: "CVD (累积)", short: "CVD" },
+    { id: "delta", name: "Delta (单日)", short: "Delta" },
+    { id: "squeeze", name: "SQZ (挤压)", short: "SQZ" },
+    { id: "wyckoff", name: "WYCK(威科夫波动与成交量)", short: "WYCK" },
+  ];
 
 const OVERLAY_LABELS: Record<keyof OverlaysState, string> = {
   sma: "SMA",
@@ -49,18 +57,9 @@ const OVERLAY_LABELS: Record<keyof OverlaysState, string> = {
   liquidity: "流动性结构与订单流",
 };
 
-interface OverlaysState {
-  sma: boolean;
-  kama: boolean;
-  boll: boolean;
-  avwap: boolean;
-  smc: boolean;
-  profitunity: boolean;
-  fibstop: boolean;
-  liquidity: boolean;
-}
+const parseWatchlist = (s: string) =>
+  s.split(",").map((x) => x.trim()).filter(Boolean);
 
-const parseWatchlist = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 const DEFAULT_WATCHLIST = import.meta.env.VITE_DEFAULT_WATCHLIST
   ? parseWatchlist(import.meta.env.VITE_DEFAULT_WATCHLIST)
   : parseWatchlist(
@@ -77,7 +76,6 @@ function App() {
   ]);
   const [isVpvrVisible, setIsVpvrVisible] = useState(false);
   const [adjustType, setAdjustType] = useState<"qfq" | "hfq" | "none">("qfq");
-
   const [overlays, setOverlays] = useState<OverlaysState>({
     sma: true,
     kama: false,
@@ -88,8 +86,9 @@ function App() {
     fibstop: false,
     liquidity: false,
   });
-
-  const [indicatorParams, setIndicatorParams] = useState<Record<string, any>>({
+  const [indicatorParams, setIndicatorParams] = useState<
+    Record<string, string>
+  >({
     macd: "12,26,9",
     kdj: "9,3,3",
     boll: "20,2.0",
@@ -202,8 +201,9 @@ function App() {
     liquidity_dash_pos: "右上",
     liquidity_dash_size: "小",
   });
-
-  const [activeParamTarget, setActiveParamTarget] = useState<string | null>(null);
+  const [activeParamTarget, setActiveParamTarget] = useState<string | null>(
+    null,
+  );
   const [isOverlaysOpen, setIsOverlaysOpen] = useState(false);
   const [isSubOpen, setIsSubOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -323,8 +323,10 @@ function App() {
           }}
         >
           <h2 style={{ margin: 0, fontSize: "16px", whiteSpace: "nowrap" }}>
-            📈 量化终端
+            {" "}
+            📈 量化终端{" "}
           </h2>
+
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <div style={{ display: "flex", gap: "5px" }}>
               <input
@@ -354,10 +356,12 @@ function App() {
                   fontSize: "13px",
                 }}
               >
-                加载
+                {" "}
+                加载{" "}
               </button>
             </div>
           </div>
+
           <div
             style={{
               width: "1px",
@@ -365,12 +369,15 @@ function App() {
               background: colors.headerBorder,
             }}
           />
+
           {/* 复权下拉框 */}
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <span style={{ fontSize: "13px", opacity: 0.8 }}>复权:</span>
             <select
               value={adjustType}
-              onChange={(e) => setAdjustType(e.target.value as any)}
+              onChange={(e) =>
+                setAdjustType(e.target.value as "qfq" | "hfq" | "none")
+              }
               style={selectStyle}
             >
               <option value="qfq">前复权</option>
@@ -378,6 +385,7 @@ function App() {
               <option value="none">不复权</option>
             </select>
           </div>
+
           <div
             style={{
               width: "1px",
@@ -385,6 +393,7 @@ function App() {
               background: colors.headerBorder,
             }}
           />
+
           {/* 主图指标下拉多选 */}
           <div
             style={{
@@ -411,7 +420,8 @@ function App() {
                 {(Object.keys(overlays) as (keyof OverlaysState)[])
                   .filter((k) => overlays[k])
                   .map((k) => OVERLAY_LABELS[k])
-                  .join(", ") || "未选择"}{" "}
+                  .join(", ") || "未选择"}
+                {" "}
               </span>
               <span style={{ fontSize: "10px" }}>▼</span>
             </div>
@@ -434,25 +444,27 @@ function App() {
                   minWidth: "180px",
                 }}
               >
-                {(Object.keys(overlays) as (keyof OverlaysState)[]).map((key) => (
-                  <label
-                    key={key}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "6px",
-                      cursor: "pointer",
-                      fontSize: "13px",
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={overlays[key]}
-                      onChange={() => toggleOverlay(key)}
-                    />
-                    {OVERLAY_LABELS[key]}
-                  </label>
-                ))}
+                {(Object.keys(overlays) as (keyof OverlaysState)[]).map(
+                  (key) => (
+                    <label
+                      key={key}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        cursor: "pointer",
+                        fontSize: "13px",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={overlays[key]}
+                        onChange={() => toggleOverlay(key)}
+                      />
+                      {OVERLAY_LABELS[key]}
+                    </label>
+                  ),
+                )}
               </div>
             )}
             {/* SMC 参数齿轮（快捷入口） */}
@@ -468,9 +480,11 @@ function App() {
                 padding: "0 2px",
               }}
             >
-              ⚙
+              {" "}
+              ⚙{" "}
             </button>
           </div>
+
           <div
             style={{
               width: "1px",
@@ -478,6 +492,7 @@ function App() {
               background: colors.headerBorder,
             }}
           />
+
           {/* VPVR 控制 */}
           <label
             style={{
@@ -492,9 +507,11 @@ function App() {
               type="checkbox"
               checked={isVpvrVisible}
               onChange={(e) => setIsVpvrVisible(e.target.checked)}
-            />{" "}
+            />
+            {" "}
             VPVR
           </label>
+
           <div
             style={{
               width: "1px",
@@ -502,6 +519,7 @@ function App() {
               background: colors.headerBorder,
             }}
           />
+
           {/* 副图指标下拉多选 */}
           <div
             style={{
@@ -526,8 +544,11 @@ function App() {
               <span>
                 {" "}
                 {subIndicators
-                  .map((id) => ALL_SUB_INDICATORS.find((i) => i.id === id)?.short)
-                  .join(", ") || "未选择"}{" "}
+                  .map(
+                    (id) => ALL_SUB_INDICATORS.find((i) => i.id === id)?.short,
+                  )
+                  .join(", ") || "未选择"}
+                {" "}
               </span>
               <span style={{ fontSize: "10px" }}>▼</span>
             </div>
@@ -575,6 +596,7 @@ function App() {
               </div>
             )}
           </div>
+
           <button
             onClick={toggleTheme}
             style={{
@@ -591,6 +613,7 @@ function App() {
             {theme === "dark" ? "☀️ 浅色" : "🌙 深色"}
           </button>
         </div>
+
         {/* 图表区域 */}
         <div style={{ flex: 1, position: "relative" }}>
           <KLineChart
@@ -607,12 +630,17 @@ function App() {
           />
         </div>
       </div>
+
       {/* 通用参数弹窗（模态 + 可拖动） */}
       {dialogDesc && (
         <ParamDialog
           key={dialogDesc.id}
           title={dialogDesc.title}
-          fields={dialogDesc.fields as any}
+          fields={
+            dialogDesc.fields as unknown as ComponentProps<
+              typeof ParamDialog
+            >["fields"]
+          }
           hint={dialogDesc.hint}
           allowRestore={dialogDesc.allowRestore}
           colors={colors}

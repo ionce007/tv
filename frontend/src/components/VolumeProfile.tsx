@@ -1,7 +1,7 @@
 // src/components/VolumeProfile.tsx
 import { useEffect, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, LogicalRange } from 'lightweight-charts';
-import { themes } from '../themes';
+//import { themes } from '../themes';
 import type { ThemeType } from '../themes';
 
 interface Props {

@@ -70,7 +70,7 @@ export default function ParamDialog({
     const onMove = (e: MouseEvent) => {
       if (!dragRef.current) return;
       const w = dialogRef.current?.offsetWidth ?? 420;
-      const h = dialogRef.current?.offsetHeight ?? 400;
+      //const h = dialogRef.current?.offsetHeight ?? 400;
       setPos({
         left: Math.max(0, Math.min(window.innerWidth - w, e.clientX - dragRef.current.dx)),
         top: Math.max(0, Math.min(window.innerHeight - 48, e.clientY - dragRef.current.dy)),

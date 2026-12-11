@@ -300,9 +300,10 @@ export function computeMtfLevels(bars: SmcBar[]): SmcMtfLevels {
     }
     return hiIdx < 0 ? null : { highIdx: hiIdx, high: hi, lowIdx: loIdx, low: lo };
   };
-  // Daily：图表即日线 → LuxAlgo sameTimeframe 分支取当前 bar 高低
+  // Daily: 前一已完成交易日高/低（日内 = 上一交易日；日线 = 昨日）与 weekly/monthly 同款 prevPeriod
+  const dkey = (t: number) => Math.floor(ms(t) / 864e5);  // UTC 日桶（ms() 兼容秒/毫秒）
   return {
-    daily: { highIdx: n - 1, high: bars[n - 1].high, lowIdx: n - 1, low: bars[n - 1].low },
+    daily: prevPeriod(dkey),
     weekly: prevPeriod(wkey),
     monthly: prevPeriod(mkey),
   };

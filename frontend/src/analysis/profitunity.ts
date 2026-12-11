@@ -167,7 +167,7 @@ export const computeProfitunity = (
 
   // 威廉区域 + 连续计数
   const zone = new Int8Array(n);
-  let zoneStreakFinal = 0;
+  let zoneStreakFinal: number;
   {
     let streak = 0;
     let prevZ = 0;
