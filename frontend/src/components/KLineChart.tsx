@@ -1,13 +1,13 @@
 // src/components/KLineChart.tsx
 // ==============================================================================
-// K 线主图组件（重构 Step 2 完成态）
+// K 线主图组件（重构完成态 (Step 1-6)）
 // —— Step 1：7 个绘制 Primitive / 类型 / 常量 / 工具已外移至 src/chart/**
-// —— Step 2：图表实例生命周期 → chart/ChartProvider（callback-ref 创建/销毁）；
+// —— Step 2：完成态（Step 1–6），图表实例生命周期 → chart/ChartProvider（callback-ref 创建/销毁）；
 //    数据拉取/合并/翻页/loading → chart/data/useChartData。
 //    本文件职责：指标 series 池与 Primitive 注册、五条计算链
 //    （SMC / WYCK / PFT / FIB / LIQ）、图例组装、交互（齿轮/键盘/十字线）、tooltip
 //  注意：实际渲染链 = KLineChart 内 SmcDrawPrimitive（useSmcChain  buildSmcDraw  updateData）；SMCOverlay.tsx 为休眠平行件，已删除（死文件清理）
-//    死活将在 Step 5 裁决（smcBiasRef 仍喂 applyCandleData 的 K 线染色，故保留）
+//    死活已在 Step 5 裁决：保留（括注原因不动）（smcBiasRef 仍喂 applyCandleData 的 K 线染色，故保留）
 // ==============================================================================
 import { useEffect, useRef, useState } from "react";
 import { formatAmount } from "../analysis/wyckoffWave";
@@ -75,7 +75,7 @@ function KLineChartInner({
 
   // chartRef/candleSeriesRef 保留原名，改为 context 实例的渲染期镜像——
   // 键盘/VPVR 等事件闭包读取最新实例，相关 effect 正文零改动
-  //（渲染期写 ref：本文件在 legacy 豁免名单；Step 5 迁入 chart/ 时改 effect 镜像）
+  //（渲染期写 ref：本文件在 legacy 豁免名单；Step 5 迁入 chart/ 时已改 effect 镜像）
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   chartRef.current = chart;

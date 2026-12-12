@@ -2,7 +2,7 @@
 // SMC 绘制 Primitive
 // —— 重构 Step 1：从 KLineChart.tsx 原样外移，逻辑零改动
 //  注意：实际渲染链 = KLineChart 内 SmcDrawPrimitive（useSmcChain  buildSmcDraw  updateData）；SMCOverlay.tsx 为休眠平行件，已删除（死文件清理）
-//    本类是否为死代码将在 Step 5 结合 SMC effect 裁决
+//    本类重构完成态 (Step 1-6)
 //    （smcBiasRef 仍喂 applyCandleData 的 K 线染色，故本步不删）
 // ==============================================================================
 import type {
