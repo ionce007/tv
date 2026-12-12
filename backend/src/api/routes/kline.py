@@ -11,10 +11,10 @@ router = APIRouter()
 
 @router.get("/kline")
 async def get_kline(
-    symbol: str, 
-    limit: int = 300, 
+    symbol: str,
+    limit: int = 300,
     before_date: str = None,
-    adjust_type: str = "qfq" # <--- 新增复权参数
+    adjust_type: str = "qfq"  # <--- 新增复权参数
 ):
     try:
         data = get_kline_data(symbol, limit, before_date, adjust_type)
@@ -23,8 +23,7 @@ async def get_kline(
         return {"code": 200, "msg": "success", "data": data}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    
-    
+
 # 2. 按需计算指标接口（使用 POST 接收动态参数）
 @router.post("/indicators")
 async def get_indicators(req: IndicatorRequest):
@@ -35,7 +34,7 @@ async def get_indicators(req: IndicatorRequest):
             before_date=req.before_date,
             anchor_date=req.anchor_date,
             indicators=req.indicators,
-            adjust_type=req.adjust_type # <--- 传给 controller
+            adjust_type=req.adjust_type  # <--- 传给 controller
         )
         if data is None or len(data) == 0:
             return {"code": 200, "msg": "no more data", "data": []}
@@ -54,17 +53,24 @@ async def get_basic_info(symbol: str = Query(...)):
         return {"code": 404, "msg": "未找到该股票"}
     return {"code": 200, "data": df.to_dicts()[0]}
 
-# 4. VPVR 接口 (已增加 adjust_type 参数)
+# 4. VPVR 接口
+# ==============================================================================
+# 修改说明（VPVR 性能优化）:
+# - async def → def：VPVR 冷路径是同步 Polars 扫描，async 下扫描期间会阻塞
+#   事件循环；改同步 def 后 FastAPI 自动放入线程池，冷计算期间其它接口保持响应
+#   （口径与下方 /ticks 的同步 def 一致）
+# - bins 默认 300 → 100：与前端 VolumeProfile 的实际请求参数对齐
+# ==============================================================================
 @router.get("/vpvr")
-async def get_vpvr(
-    symbol: str = Query(...), 
-    start_date: str = Query(...), 
-    end_date: str = Query(...), 
-    bins: int = Query(300),
-    adjust_type: str = Query("qfq")  # <--- 新增复权参数
+def get_vpvr(
+    symbol: str = Query(...),
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    bins: int = Query(100),
+    adjust_type: str = Query("qfq")  # <--- 仅作接口对齐，controller 内部强制真实价格
 ):
     try:
-        # 将 adjust_type 透传给 controller
+        # 将 adjust_type 透传给 controller（仅接口对齐，不影响计算口径）
         return get_vpvr_data(symbol, start_date, end_date, bins, adjust_type)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -86,7 +92,6 @@ async def get_smc(
         return {"code": 200, "msg": "success", "data": data}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-
 
 # 6. 逐笔成交聚合接口（LIQ 指标 Delta 数据源，约定见 HANDOF §5）
 # 前端 tickData.ts：GET /ticks?symbol=&start_date=&end_date= （8s 超时）
