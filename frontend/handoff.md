@@ -89,3 +89,10 @@
 
 - 上轮（长度咨询轮）回复因复制乱码作废，本文件为干净替代
 - 所有"我的写盘"本弧为：零（探针只读自删）；编辑经编辑器信道由用户手改，git diff 文本验收
+
+## 9. VPVR指标性能优化
+
+- **新表契约**：`vpvr_hist/symbol=*/data.parquet`，列 `[trade_date, price_level, vol, buy_vol, sell_vol]`，0.001 绝对价格网格，`price>0`、`bs_flag 0=买/1=卖`—— 两侧生产者（[cvd.py](http://cvd.py) 入库 upsert /controller 在线仅增）口径必须保持一致，修改任一侧需同步另一侧；
+- **可调参数**：`_VPVR_SYNC_MAX_DAYS=40`、`POLL_MS=3000`、`POLL_MAX=5`（按观测读数调优）；
+- **验收读数基线**：热窗口 `uncached≤50ms`、短窗亚秒、长窗首访 `est=1 <100ms` → 3~15s 换精算；入库链跑过后当日窗口零首访成本；
+- **遗留观察项（未立项）**：① `mapPriceToY` 相对拉伸在 Y 轴缩放时会 warp（视觉语义变更，需单独立项确认）；② 存量历史股需跑一次 rebuild 才能全窗毫秒级（或自然依赖在线自愈）；③ `_TICKS_MAX_DAYS=600` 仅作用于 /ticks，VPVR 不截断窗口（有意为之，防静默缺数据）。
