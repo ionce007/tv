@@ -6,21 +6,21 @@
 
 import { useMemo } from "react";
 import { computeFibTrailingStop } from "../analysis/fibTrailingStop";
-import type { FtsBar, FtsParams } from "../analysis/fibTrailingStop";
+import type { FtsBar, FtsParams, FtsResult } from "../analysis/fibTrailingStop";
 import type { FtsDiag, FtsDot, FtsDrawData, FtsRect, FtsSeg } from "../chart/overlays/fibstop/FibStopChartPrimitive";
+import type { OverlaysState } from "./types";
 import { hexToRgba, safeColor } from "../chart/utils/color";
 
 type FibHookRow = { high: number | string; low: number | string; close: number | string };
 type FibHookParams = Record<string, string | undefined>;
-type FibHookOverlays = Record<string, boolean | string | undefined>;
 
 // useFib owns the fib memo chain; the three fib refs stay in the component.
-export function useFib<T>(
-  fibResultRef: { current: T },
+export function useFib(
+  fibResultRef: { current: FtsResult | null },
   dataRef: { current: FibHookRow[] },
   dataVersion: number,
   indicatorParams: FibHookParams,
-  overlays: FibHookOverlays,
+  overlays: OverlaysState,
 ) {
   const fibBars = useMemo<FtsBar[]>(() => {
     return dataRef.current.map((d) => ({
