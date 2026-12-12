@@ -81,7 +81,7 @@
 
 **当前态**
 
-*   `src/components/KLineChart.tsx`：1645 行；三闸绿（`npx tsc --noEmit` / `npx eslint <两个文件>` / `npx vitest run` = 9 files · 54 passed）。
+*   `src/components/KLineChart.tsx`：1645 行；三闸绿（`npx tsc --noEmit` / `npx eslint <两个文件>` / `npx vitest run` = 9 files · 54 passed）。  [VOID: bare tsc --noEmit is a NO-OP gate; the tsc-green claim on this line is retracted - see GATE CORRECTION below]
 *   `src/chart/useFib.ts`：199 行；头行 3 条豁免（`max-lines-max-lines-per-function`？——**以文件实际头行为准，不要抄我这句话**，它是 `--fix` 裁剪后的实测 3 条：`max-lines-per-function, react-hooks/refs, react-hooks/exhaustive-deps`）。
 *   契约：入 5（`fibResultRef, dataRef,\dataVersion, indicatorParams, overlays`）/ 返 2（`fibResult, fibDraw`）；refs 三行留组件。
 *   已入库且已推送：全部代码变动都在 `b248dd3` 一笔 squash 里（含 .bak，已后续清退）；取回锚 `b248dd3`。
@@ -103,3 +103,16 @@
   Gates: tsc green, eslint 0/0, vitest 9 files 54 passed (baseline unchanged).
   Manual regression 4/4 + console clean. Scripts and .bak deleted.
   Component 1644 -> 1401 lines. Zero-point for stage-5: next HEAD + clean tree.
+
+- stage-4 closing (corrected): eslint 0/0, vitest 9 files 54 passed; tsc-green retracted (no-op gate). Manual regression 4/4 + console clean. Component 1644 -> 1401 lines. Scripts and .bak deleted.
+
+- stage-5 done: fixed 2 pre-existing tsc -b errors in src/chart/useFib.ts (debt since
+  b248dd3, unrelated to stage-4): phantom generic T removed (param -> { current: FtsResult | null }),
+  overlays param retyped FibHookOverlays -> OverlaysState (import type from ./types), dead alias
+  FibHookOverlays deleted. TYPE-ONLY; emitted JS byte-identical. Gates after: build green
+  (tsc -b 0 errors, vite first run OK: v8.3.6, 65 modules), lint clean, vitest 9 files 54 passed.
+- GATE CORRECTION (repo-level): bare `npx tsc --noEmit` at root is a NO-OP (solution-style
+  tsconfig: files: [] + references). ALL prior "tsc green" claims from that command are VOID.
+  Canonical gates: npm run build / npm run lint / npm test. A gate's green counts only after
+  it has been observed red once.
+- stage-4 compile certification issued post-hoc: tsc -b green with hook extraction in tree.
