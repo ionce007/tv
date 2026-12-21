@@ -31,7 +31,7 @@ def sync_axdata():
     ]).filter(pl.col("tdx_symbol") != "")
 
     print("2. 拉取每日股本(盘前)修正最新总股本和流通股...")
-    daily_data = client.call("stock_daily_share_tdx")
+    daily_data = client.call("stock_daily_share_tdx", refresh_stats=True)
     df_daily = pl.DataFrame(daily_data)
 
     # 用每日股本的最新数据去覆盖基础信息中的股本数据
@@ -55,7 +55,8 @@ def sync_axdata():
         ]).drop(["total_share", "float_share"])
 
     print("3. 拉取股本变迁数据（用于计算历史换手率）...")
-    changes_data = client.call("stock_capital_changes_tdx", category="1")  # 只看除权除息类别
+    # changes_data = client.call("stock_capital_changes_tdx", category="1")  # 只看除权除息类别
+    changes_data = client.call("stock_capital_changes_tdx")  # 拉取全部类别，后续可按需筛选
     df_changes = pl.DataFrame(changes_data)
 
     # 提取前流通股本(c3)和后流通股本(c4)

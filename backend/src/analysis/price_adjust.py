@@ -1,36 +1,46 @@
 # src/analysis/price_adjust.py
 import polars as pl
-from config import KLINE_ROOT
+
+from src.ingest.common import DAY_PERIOD, HFQ_PERIOD, local_file, read_local
+
+_COLS = ["trade_date", "open", "high", "low", "close", "vol", "amount"]
+
+
+def _read(period: str, symbol: str, label: str) -> pl.DataFrame:
+    fp = local_file(period, symbol)
+    if not fp.exists():
+        raise FileNotFoundError(f"{symbol} 缺少{label}数据文件：{fp}")
+    return read_local(period, symbol, columns=_COLS)
+
 
 def load_kline(symbol: str, adjust_type: str = "qfq") -> pl.DataFrame:
-    base_dir = KLINE_ROOT / "period=day" / f"symbol={symbol}"
-    f_raw = base_dir / "data.parquet"
-    f_hfq = base_dir / "data_hfq.parquet"
+    if adjust_type not in {"none", "hfq", "qfq"}:
+        raise ValueError(f"adjust_type 必须是 none/hfq/qfq，实得 {adjust_type!r}")
 
-    if not f_raw.exists():
-        raise FileNotFoundError(f"{symbol} 缺少原始数据文件")
+    df_raw = _read(DAY_PERIOD, symbol, "原始")
 
-    cols = ["trade_date", "open", "high", "low", "close", "vol", "amount"]
-    
     if adjust_type == "none":
-        df = pl.read_parquet(f_raw, columns=cols)
-        return df.with_columns(pl.lit(symbol).alias("symbol"))
-        
-    if not f_hfq.exists():
-        raise FileNotFoundError(f"{symbol} 缺少后复权数据文件")
-        
-    df_raw = pl.read_parquet(f_raw, columns=cols)
-    df_hfq = pl.read_parquet(f_hfq, columns=cols)
+        return df_raw.with_columns(pl.lit(symbol).alias("symbol"))
+
+    df_hfq = _read(HFQ_PERIOD, symbol, "后复权")
 
     if adjust_type == "hfq":
         return df_hfq.with_columns(pl.lit(symbol).alias("symbol"))
 
-    # 前复权
+    # 前复权：以最新交易日原始收盘价为基准，缩放整条后复权序列。
     last_raw = df_raw.sort("trade_date").tail(1)
     last_hfq = df_hfq.sort("trade_date").tail(1)
+
+    raw_date = last_raw["trade_date"][0]
+    hfq_date = last_hfq["trade_date"][0]
+    if raw_date != hfq_date:
+        raise ValueError(
+            f"{symbol} 原始日线与后复权最新日期不一致："
+            f"{raw_date} vs {hfq_date}，请先补齐日线和后复权"
+        )
+
     latest_raw_close = last_raw["close"][0]
     latest_hfq_close = last_hfq["close"][0]
-    
     factor = latest_raw_close / latest_hfq_close if latest_hfq_close != 0 else 1.0
 
     return df_hfq.with_columns([
@@ -38,9 +48,9 @@ def load_kline(symbol: str, adjust_type: str = "qfq") -> pl.DataFrame:
         (pl.col("high") * factor).alias("high"),
         (pl.col("low") * factor).alias("low"),
         (pl.col("close") * factor).alias("close"),
-        pl.lit(symbol).alias("symbol")
+        pl.lit(symbol).alias("symbol"),
     ])
-    
-# 追加兼容别名（防止报错）
+
+
 def load_qfq(symbol: str) -> pl.DataFrame:
     return load_kline(symbol, adjust_type="qfq")

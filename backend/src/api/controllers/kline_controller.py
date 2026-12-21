@@ -52,7 +52,7 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, adju
         if BASIC_INFO_FILE.exists():
             basic_df = pl.read_parquet(BASIC_INFO_FILE).filter(pl.col("tdx_symbol") == tdx_symbol_val)
             if not basic_df.is_empty():
-                current_float_shares = basic_df["float_shares"][0] or 0.0
+                current_float_shares = (basic_df["float_shares"][0] or 0.0)
 
         shares_df = pl.DataFrame()
         if CAPITAL_CHANGES_FILE.exists():
@@ -87,7 +87,7 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, adju
         # 【修复】：vol 单位是手（100股），流通股本是股，需要乘 100 再算比例，最后乘 100 转百分比
         df = df.with_columns([
             pl.when(pl.col("current_float_shares") > 0)
-            .then((pl.col("vol") * 100 / pl.col("current_float_shares")) * 100)
+            .then((pl.col("vol") * 10000 / pl.col("current_float_shares") )*100)
             .otherwise(0.0)
             .alias("turnover_rate")
         ])
@@ -128,6 +128,7 @@ def get_kline_data(symbol: str, limit: int, before_date: str | None = None, adju
 
     except Exception as e:
         import traceback
+        print(f"[ERROR] kline {tdx_symbol_val}: {e!r}")
         traceback.print_exc()
         return []
 

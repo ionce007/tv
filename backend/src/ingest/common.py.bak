@@ -1,0 +1,251 @@
+# -*- coding: utf-8 -*-
+# ==============================================================================
+# 文件名: common.py
+# 路径: backend/src/ingest/common.py
+# 功能说明:
+#   日线（pytdxdata）/ 后复权（akshare）/ 交易日历（AxData）/ 状态矩阵（BaoStock）共用基础设施。
+#   路径口径：
+#     日线      kline/period=day/symbol=xxx/data.parquet（+ meta.json 断点续传进度）
+#     后复权    kline/period=day_hfq/symbol=xxx/data.parquet（+ meta.json）
+#     交易日历  AxData 按需读取、不落盘
+#     状态矩阵  kline/calendar/status/date=YYYY-MM-DD/data.parquet  trade_date, symbol, code_name, status(1 正常 0 停牌)
+#     状态索引  kline/calendar/status_index.parquet                 状态矩阵合并缓存（status_index_meta.json 校验）
+#     上市信息  kline/calendar/stock_basic_baostock.parquet         symbol, name, ipo_date, out_date, type, status
+#     基础信息  basic_info.parquet（akshare，见 basic_info.py）
+#     清单      kline/daily_download_manifest.json
+#   数据口径：vol「股」、amount「元」—— pytdxdata 股票日线 SecurityBar.vol 即「股」；
+#            akshare 后复权成交量「手」在本项目统一 ×100 存「股」
+#   读写约定：按 trade_date 去重、新值覆盖旧值、原子写（tmp + replace）；旧文件缺列自动补 null；
+#            旧文件损坏时写盘抛错而不是覆盖（防止丢数据）
+# ==============================================================================
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, time
+from pathlib import Path
+
+import polars as pl
+
+try:
+    from config import DATA_ROOT, KLINE_ROOT
+except ImportError:                                   # 旧版 config 只导出 DATA_ROOT
+    from config import DATA_ROOT
+    KLINE_ROOT = Path(DATA_ROOT) / "kline"
+
+DATA_ROOT = Path(DATA_ROOT)
+KLINE_ROOT = Path(KLINE_ROOT)
+
+DAY_PERIOD = "day"
+HFQ_PERIOD = "day_hfq"          # 后复权日线目录名；若 src.analysis.price_adjust 读取其它路径，改此常量
+CALENDAR_DIR = KLINE_ROOT / "calendar"
+STATUS_DIR = CALENDAR_DIR / "status"
+STATUS_INDEX_FILE = CALENDAR_DIR / "status_index.parquet"
+STATUS_INDEX_META = CALENDAR_DIR / "status_index_meta.json"
+STOCK_BASIC_FILE = CALENDAR_DIR / "stock_basic_baostock.parquet"
+BASIC_INFO_FILE = DATA_ROOT / "basic_info.parquet"
+MANIFEST_FILE = KLINE_ROOT / "daily_download_manifest.json"
+
+SETTLE_TIME = time(16, 0)       # 当日 K 线视为定稿的时间；之前下载的当日 bar 会被下一次增量回刷
+BS_READY_TIME = time(18, 0)     # BaoStock 当日数据就绪时间（日 K 17:30 / 复权因子 18:00 之后）
+
+OHLCV_SCHEMA = {
+    "symbol": pl.Utf8, "trade_date": pl.Utf8,
+    "open": pl.Float64, "high": pl.Float64, "low": pl.Float64, "close": pl.Float64,
+    "vol": pl.Float64, "amount": pl.Float64,
+}
+
+
+# ------------------------------ 代码规范化 ------------------------------
+
+def parse_symbol(s: str) -> str | None:
+    """'sh600519' / '600519.SH' / 'sh.600519' / '600519' → 'sh600519'；4/8/92 开头 → bj；无法识别返回 None"""
+    s = (s or "").strip().lower()
+    if not s:
+        return None
+    if "." in s:
+        a, _, b = s.partition(".")
+        s = a + b if a in ("sh", "sz", "bj") else b + a
+    if not s.startswith(("sh", "sz", "bj")):
+        if s.startswith(("4", "8")) or s.startswith("92"):
+            s = "bj" + s
+        elif s.startswith(("6", "9")):
+            s = "sh" + s
+        elif s.startswith(("0", "3", "2")):
+            s = "sz" + s
+        else:
+            return None
+    return s if len(s) == 8 and s[2:].isdigit() else None
+
+
+def parse_symbols(raw: str) -> list[str]:
+    out: list[str] = []
+    for s in raw.replace("，", ",").split(","):
+        p = parse_symbol(s)
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
+def read_symbols_file(path: str | Path) -> list[str]:
+    out: list[str] = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        for s in parse_symbols(line):
+            if s not in out:
+                out.append(s)
+    return out
+
+
+def to_bs_code(sym: str) -> str:
+    """sh600519 → sh.600519"""
+    return f"{sym[:2]}.{sym[2:]}"
+
+
+def to_em_code(sym: str) -> str:
+    """sh600519 → 600519（akshare 东方财富口径）"""
+    return sym[2:]
+
+
+def is_index(sym: str) -> bool:
+    return sym.startswith("sh000") or sym.startswith("sz399") or sym.startswith("bj899")
+
+
+# ------------------------------ 路径 ------------------------------
+
+def local_dir(period: str, sym: str) -> Path:
+    return KLINE_ROOT / f"period={period}" / f"symbol={sym}"
+
+
+def local_file(period: str, sym: str) -> Path:
+    return local_dir(period, sym) / "data.parquet"
+
+
+def meta_file(period: str, sym: str) -> Path:
+    return local_dir(period, sym) / "meta.json"
+
+
+# ------------------------------ 读写 ------------------------------
+
+def _normalize(df: pl.DataFrame, sym: str | None = None) -> pl.DataFrame:
+    cols = []
+    for c, t in OHLCV_SCHEMA.items():
+        if c in df.columns:
+            cols.append(pl.col(c).cast(t))
+        elif c == "symbol" and sym:
+            cols.append(pl.lit(sym).cast(t).alias(c))
+        else:
+            cols.append(pl.lit(None).cast(t).alias(c))
+    return df.select(cols)
+
+
+def _read_strict(period: str, sym: str) -> pl.DataFrame:
+    fp = local_file(period, sym)
+    df = pl.read_parquet(fp)                       # 损坏 → 抛错（调用方不得覆盖）
+    return _normalize(df, sym)
+
+
+def read_local(period: str, sym: str, columns: list[str] | None = None) -> pl.DataFrame | None:
+    """本地 OHLCV（已按 schema 归一、按日期排序）；文件缺失返回 None，损坏抛 RuntimeError。"""
+    fp = local_file(period, sym)
+    if not fp.exists():
+        return None
+    try:
+        df = _read_strict(period, sym)
+    except Exception as e:
+        raise RuntimeError(f"[{sym}][{period}] 本地文件损坏：{fp}（{e}）")
+    if columns:
+        df = df.select([c for c in columns if c in df.columns])
+    return df.sort("trade_date") if "trade_date" in df.columns else df
+
+
+def write_local(period: str, sym: str, new_df: pl.DataFrame, merge: bool = True) -> int:
+    """并入本地（trade_date 唯一、新值覆盖旧值、区间外保留），原子写。返回合并后行数。"""
+    fp = local_file(period, sym)
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    new_df = _normalize(new_df, sym)
+    if merge and fp.exists():
+        old = _read_strict(period, sym)
+        df = pl.concat([old, new_df], how="vertical") if old.height else new_df
+    else:
+        df = new_df
+    df = df.unique(subset=["trade_date"], keep="last").sort("trade_date")
+    tmp = fp.with_name(fp.name + ".tmp")
+    df.write_parquet(tmp)
+    os.replace(tmp, fp)
+    return df.height
+
+
+def load_meta(period: str, sym: str) -> dict:
+    fp = meta_file(period, sym)
+    if not fp.exists():
+        return {}
+    try:
+        return json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_meta(period: str, sym: str, patch: dict) -> None:
+    fp = meta_file(period, sym)
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    meta = load_meta(period, sym)
+    meta.update(patch)
+    tmp = fp.with_name(fp.name + ".tmp")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, fp)
+
+
+def read_many_parquet(paths: list[Path], columns: list[str] | None = None) -> pl.DataFrame:
+    paths = [Path(p) for p in paths if Path(p).exists()]
+    if not paths:
+        return pl.DataFrame()
+    dfs = [pl.read_parquet(p, columns=columns) for p in paths]
+    return pl.concat(dfs, how="diagonal") if len(dfs) > 1 else dfs[0]
+
+
+def write_json(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+# ------------------------------ 日期 ------------------------------
+
+def now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def is_settled(day: str, now: datetime | None = None) -> bool:
+    """day 的 K 线是否已定稿（当天需 ≥ SETTLE_TIME）。"""
+    now = now or datetime.now()
+    today = now.date().isoformat()
+    return day < today or (day == today and now.time() >= SETTLE_TIME)
+
+
+def _as_of(trading_days: list[str], t: time, now: datetime | None) -> str | None:
+    now = now or datetime.now()
+    today = now.date().isoformat()
+    for d in reversed(trading_days):            # trading_days 需已排序
+        if d > today:
+            continue
+        if d < today or now.time() >= t:
+            return d
+    return None
+
+
+def as_of_trading_day(trading_days: list[str], now: datetime | None = None) -> str | None:
+    """最新「已收盘定稿」的交易日（日线下载/检查的 as-of）。"""
+    return _as_of(trading_days, SETTLE_TIME, now)
+
+
+def bs_ready_day(trading_days: list[str], now: datetime | None = None) -> str | None:
+    """BaoStock 当日数据应已就绪的最新交易日（状态矩阵收集的上界）。"""
+    return _as_of(trading_days, BS_READY_TIME, now)
+
+
+def preview(items: list, limit: int = 10) -> str:
+    items = [str(x) for x in items]
+    s = ", ".join(items[:limit])
+    return f"{s} …（共 {len(items)} 项）" if len(items) > limit else s
